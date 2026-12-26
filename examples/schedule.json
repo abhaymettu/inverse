@@ -1,0 +1,16 @@
+{
+  "target": {"project_end": "2027-02-19"},
+  "preserve": ["team", "estimates", "leave", "other_commitments"],
+  "minimize": {
+    "owner.ingest": 5,
+    "owner.transform": 1,
+    "owner.export": 1,
+    "owner.audit": 1,
+    "owner.mapping": 1,
+    "owner.runbook": 1,
+    "owner.release": 1
+  },
+  "max_steps": 2,
+  "max_evaluations": 500,
+  "limit": 4
+}

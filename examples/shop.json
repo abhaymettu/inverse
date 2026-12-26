@@ -1,0 +1,6 @@
+{
+  "target": {"total_cents": 5500},
+  "preserve": ["units.lamp", "units.cable", "service", "days_to_arrival"],
+  "minimize": {"units.clips": 3, "units.fuse": 1, "units.bulb": 2},
+  "max_steps": 2
+}

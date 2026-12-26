@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=65"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "inverse"
+version = "0.1.0"
+description = "Find and replay ordinary SQLite application operations for a requested output change"
+requires-python = ">=3.11"
+readme = "README.md"
+dependencies = []
+
+[project.scripts]
+inverse = "inverse.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["inverse*"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
