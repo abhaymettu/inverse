@@ -50,6 +50,31 @@ def _conditions(description):
     }
 
 
+def _action_costs(app):
+    rules = {
+        "type": "array",
+        "minItems": 1,
+        "description": "Sum every matching fee each time the operation runs.",
+        "items": {
+            "type": "object",
+            "properties": {
+                "match": {
+                    "type": "object",
+                    "description": "Exact subset of action fields. {} matches every operation.",
+                },
+                "cost": {"type": "integer", "minimum": 0},
+            },
+            "required": ["match", "cost"],
+            "additionalProperties": False,
+        },
+    }
+    if callable(getattr(app, "action_cost", None)):
+        return {
+            "oneOf": [rules, {"const": "app", "description": "Use the app's pre-action quote."}]
+        }
+    return rules
+
+
 class Agent:
     """One session per connection and caller. A fresh preview replaces the selection."""
 
@@ -102,8 +127,31 @@ class Agent:
                     },
                     "minimize": {
                         "type": "object",
-                        "additionalProperties": {"type": "integer", "minimum": 0},
-                        "description": "Penalty per changed name in the final view.",
+                        "additionalProperties": {
+                            "oneOf": [
+                                {"type": "integer", "minimum": 0},
+                                {
+                                    "type": "object",
+                                    "properties": {"per_unit": {"type": "integer", "minimum": 1}},
+                                    "required": ["per_unit"],
+                                    "additionalProperties": False,
+                                },
+                            ]
+                        },
+                        "description": "Charge per changed field or per unit of numeric or calendar-day change. Use {} for operation fees alone.",
+                    },
+                    "action_costs": _action_costs(self.app),
+                    "max_cost": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Inclusive ceiling on final penalties plus all operation fees.",
+                    },
+                    "distinct_by": {
+                        "oneOf": [
+                            {"enum": ["view", "changes"]},
+                            {"type": "array", "minItems": 1, "items": {"type": "string"}},
+                        ],
+                        "description": "One plan per final view, set of changed names, or projection onto listed observation names.",
                     },
                     **{
                         k: {
@@ -140,7 +188,17 @@ class Agent:
         if name == "inverse_preview":
             self._pending.clear()
             if not ({"target", "where"} & arguments.keys()) or arguments.keys() - (
-                self.bounds.keys() | {"target", "where", "always", "preserve", "minimize"}
+                self.bounds.keys()
+                | {
+                    "target",
+                    "where",
+                    "always",
+                    "preserve",
+                    "minimize",
+                    "action_costs",
+                    "max_cost",
+                    "distinct_by",
+                }
             ):
                 raise ValueError("Invalid preview parameters")
             for key, maximum in self.bounds.items():

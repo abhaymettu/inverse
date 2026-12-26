@@ -150,8 +150,8 @@ def request(baseline, target, preserve, minimize, where, always):
     if minimize is None:
         desired = target.keys() | {c["field"] for c in where if "field" in c}
         minimize = {k: 1 for k in baseline if k not in desired}
-    if type(minimize) is not dict or any(type(w) is not int or w < 0 for w in minimize.values()):
-        raise ValueError("minimize must map observation names to nonnegative integer weights")
+    if type(minimize) is not dict:
+        raise ValueError("minimize must map observation names to penalties")
     spec = {"target": target, "preserve": sorted(set(preserve)), "minimize": minimize}
     if where:
         spec["where"] = where

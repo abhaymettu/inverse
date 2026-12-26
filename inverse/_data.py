@@ -58,7 +58,3 @@ def changed(before, after):
 
 def matches(view, target):
     return all(k in view and encode(view[k]) == encode(v) for k, v in target.items())
-
-
-def cost(effects, weights):
-    return sum(weights.get(k, 0) for k in effects)

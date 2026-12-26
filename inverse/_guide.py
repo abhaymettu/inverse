@@ -3,7 +3,8 @@
 from dataclasses import dataclass
 
 from ._conditions import fields, residual, scalar
-from ._data import cost, encode
+from ._data import encode
+from ._pricing import penalties
 
 
 def overlap(writes, reads):
@@ -17,6 +18,7 @@ class Sample:
     reads: set
     writes: set
     violated: bool
+    cost: int
 
 
 class Guide:
@@ -31,8 +33,9 @@ class Guide:
         self.samples = {}
         self.useful_reads = set()
 
-    def learn(self, key, effects, trace, violated):
-        self.samples[key] = Sample(effects, trace.reads, trace.writes, violated)
+    def learn(self, key, effects, trace, violated, fee):
+        estimate = fee + sum((penalties(effects, self.weights) or {}).values())
+        self.samples[key] = Sample(effects, trace.reads, trace.writes, violated, estimate)
         if effects.keys() & self.names:
             self.useful_reads.update(trace.reads)
 
@@ -77,7 +80,7 @@ class Guide:
             distance != 0,
             -int(upstream),
             -int(relevant) - int(parent_relevant),
-            node.cost + cost(effects, self.weights),
+            node.cost + (sample.cost if sample else 0),
             distance,
             sample is not None,
             len(node.path),

@@ -3,8 +3,10 @@
 import json
 from collections import Counter
 from dataclasses import dataclass
+from functools import cached_property
 from heapq import heappop, heappush
 
+from . import _pricing as pricing
 from . import _store as sql
 from ._conditions import goal, request, violations
 from ._data import (
@@ -13,7 +15,6 @@ from ._data import (
     Rejected,
     StalePlan,
     changed,
-    cost,
     digest,
     encode,
     matches,
@@ -46,6 +47,12 @@ class Node:
     view: dict
     cost: int
     writes: set
+    fees: tuple[int, ...] = ()
+    priceable: bool = True
+
+    @cached_property
+    def spent(self):
+        return sum(self.fees)
 
     @property
     def state(self):
@@ -55,7 +62,7 @@ class Node:
         return self.cost, len(self.path), self.path
 
 
-def _replay(db, app, spec, path, *, expected=None):
+def _replay(db, app, spec, path, *, expected=None, fees=None):
     """Execute a full plan, rebuilding its evidence from the ordinary interface."""
     start = state = sql.State(db, details=True)
     if expected and start.id != expected["snapshot"]:
@@ -66,10 +73,20 @@ def _replay(db, app, spec, path, *, expected=None):
     if violations(initial, spec):
         raise StalePlan("Initial state violates a stepwise condition")
     fixed = {name: initial[name] for name in spec["preserve"]}
+    version = pricing.version(spec)
     steps = []
+    spent = 0
     for i, key in enumerate(path):
         if key not in sql.actions(db, app):
             raise StalePlan(f"Operation {i + 1} is no longer permitted")
+        fee = pricing.quote(db, app, spec, key)
+        if fees is not None and fee != fees[i]:
+            raise AdapterError(f"Inconsistent cost during replay of operation {i + 1}")
+        if expected and version == 3 and fee != expected["steps"][i]["action_cost"]:
+            raise StalePlan(f"Operation {i + 1} has a different cost")
+        spent += fee
+        if pricing.over_limit(spec, spent):
+            raise StalePlan("Operation cost exceeds max_cost")
         try:
             sql.perform(db, app, key)
         except Rejected as exc:
@@ -83,6 +100,8 @@ def _replay(db, app, spec, path, *, expected=None):
             "tables": state.changes(later),
             "state": later.id,
         }
+        if version == 3:
+            step["action_cost"] = fee
         if expected and encode(step) != encode(expected["steps"][i]):
             raise StalePlan(f"Operation {i + 1} had different effects")
         steps.append(step)
@@ -90,19 +109,29 @@ def _replay(db, app, spec, path, *, expected=None):
     if not goal(view, spec):
         raise StalePlan("Replay missed the requested output")
     effects = changed(initial, view)
+    penalties = pricing.penalties(effects, spec["minimize"])
+    if penalties is None:
+        raise StalePlan("Cannot price a final observation")
+    total = spent + sum(penalties.values())
+    if pricing.over_limit(spec, total):
+        raise StalePlan("Total cost exceeds max_cost")
     plan = {
-        "version": 2 if "where" in spec or "always" in spec else 1,
+        "version": version,
         "snapshot": start.id,
         "request": spec,
         "actions": [json.loads(key) for key in path],
         "steps": steps,
         "effects": effects,
         "tables": start.changes(state),
-        "cost": cost(effects, spec["minimize"]),
-        "penalties": {k: spec["minimize"][k] for k in effects if spec["minimize"].get(k)},
+        "cost": total,
+        "penalties": penalties,
         "final_state": state.id,
         "baseline_view": digest(initial),
     }
+    if version == 3:
+        plan["action_cost"] = spent
+    if "distinct_by" in spec:
+        plan["choice"] = pricing.choice(spec["distinct_by"], view, effects)
     plan["id"] = digest(plan)
     if expected and plan["id"] != expected["id"]:
         raise StalePlan("Replay differs from the selected preview")
@@ -115,19 +144,24 @@ def apply(db, app, plan):
     if type(plan) is not dict:
         raise InvalidPlan("Select one plan from preview")
     body = {k: v for k, v in plan.items() if k != "id"}
-    if plan.get("version") not in (1, 2) or digest(body) != plan.get("id"):
+    if plan.get("version") not in (1, 2, 3) or digest(body) != plan.get("id"):
         raise InvalidPlan("Unrecognized or edited plan. Preview again.")
     with sql.transaction(db, write=True):
         verified = _replay(
             db, app, plan["request"], tuple(map(encode, plan["actions"])), expected=plan
         )
-    return {
+    receipt = {
         "status": "applied",
         "id": verified["id"],
         "effects": verified["effects"],
         "tables": verified["tables"],
         "state": verified["final_state"],
     }
+    if verified["version"] == 3:
+        for key in ("cost", "action_cost", "penalties", "choice"):
+            if key in verified:
+                receipt[key] = verified[key]
+    return receipt
 
 
 class _Search:
@@ -135,6 +169,7 @@ class _Search:
         self.base, self.app = base, app
         self.spec, self.strategy = spec, strategy
         self.baseline = baseline
+        self.version = pricing.version(spec)
         self.fixed = {k: baseline[k] for k in spec["preserve"]}
         self.depth, self.budget, self.limit = depth, budget, limit
         self.guide = Guide(baseline, spec, reads)
@@ -156,6 +191,8 @@ class _Search:
             "preservation_failures": 0,
             "prefix_executions": 0,
         }
+        if self.version == 3:
+            self.stats.update(cost_pruned=0, action_cost_calls=0)
         self.obstacles = Counter()
         self.queue = []
         self.seen = {}
@@ -167,7 +204,7 @@ class _Search:
 
     def _expand(self, node, choices):
         # One heap entry per open state, carrying its remaining ranked choices.
-        if not choices:
+        if not choices or not self._active(node):
             return
         if self.strategy == "guided":
             ranked = sorted((self.guide.score(node, key), key) for key in choices)
@@ -181,23 +218,45 @@ class _Search:
             score, key = item
             heappush(self.queue, (score, node.path, key, node, choices))
 
+    def _active(self, node):
+        return self.seen[node.state].get(len(node.path)) is node
+
+    def _dominates(self, a, b):
+        # A suffix from identical logical state has identical future fees,
+        # permissions and terminal penalties. It needs the same remaining depth.
+        if len(a.path) > len(b.path) or a.spent > b.spent:
+            return False
+        if self.version < 3 or len(a.path) < len(b.path) or a.spent < b.spent:
+            return True
+        return a.path <= b.path
+
     def _accept(self, node):
-        old = self.seen.get(node.state)
-        if old is not None and old <= len(node.path):
+        labels = self.seen.setdefault(node.state, {})
+        if any(self._dominates(old, node) for old in labels.values()):
             self.stats["duplicate_states"] += 1
             return False
-        self.seen[node.state] = len(node.path)
+        for depth, old in list(labels.items()):
+            if self._dominates(node, old):
+                del labels[depth]
+                self.hits.pop((node.state, depth), None)
+        depth = len(node.path)
+        labels[depth] = node
         if goal(node.view, self.spec):
-            self.hits[node.state] = node
-            # Protect the best affordable plan. An expensive new discovery
-            # cannot displace a verified option unless replay still fits.
-            if (
-                self.read_cap is not None
-                and self.stats["search_reads"] + len(node.path) + 1 <= self.read_cap
-                and (self.reserve_for is None or node.rank() < self.reserve_for.rank())
-            ):
-                self.reserve_for = node
-        return len(node.path) < self.depth
+            if not node.priceable:
+                self.obstacles["Cannot price a final observation"] += 1
+            elif pricing.over_limit(self.spec, node.cost):
+                self.obstacles["Total cost exceeds max_cost"] += 1
+            else:
+                self.hits[node.state, depth] = node
+                # Reserve the best affordable replay. A longer, cheaper path to
+                # this same state may need more reads than we have left.
+                if (
+                    self.read_cap is not None
+                    and self.stats["search_reads"] + depth + 1 <= self.read_cap
+                    and (self.reserve_for is None or node.rank() < self.reserve_for.rank())
+                ):
+                    self.reserve_for = node
+        return depth < self.depth
 
     def _view(self, db, state):
         # The key covers hidden state and the schema. Equal outputs, equal
@@ -230,6 +289,16 @@ class _Search:
             self.current_path = node.path
         self.stats["evaluations"] += 1
         with sql.transaction(db):
+            fee = pricing.quote(db, self.app, self.spec, key)
+            if self.spec.get("action_costs") == "app":
+                self.stats["action_cost_calls"] += 1
+            spent = node.spent + fee
+            # Only paid operation charges are irreversible. A subsequent
+            # operation can reduce or entirely repair a terminal penalty.
+            if pricing.over_limit(self.spec, spent):
+                self.stats["cost_pruned"] += 1
+                self.obstacles["Operation cost exceeds max_cost"] += 1
+                return None
             self.stats["action_executions"] += 1
             try:
                 trace = sql.perform(db, self.app, key)
@@ -243,7 +312,7 @@ class _Search:
             failed = violations(view, self.spec)
             violated = bool(failed) or not matches(view, self.fixed)
             if not node.path and self.strategy == "guided":
-                self.guide.learn(key, effects, trace, violated)
+                self.guide.learn(key, effects, trace, violated, fee)
             if violated:
                 self.stats["preservation_failures"] += 1
                 for i in failed:
@@ -251,12 +320,15 @@ class _Search:
                 for name in self.fixed.keys() & effects.keys():
                     self.obstacles[f"Would change {name}"] += 1
                 return None
+            penalties = pricing.penalties(effects, self.spec["minimize"])
             child = Node(
                 node.path + (key,),
                 node.states + (state,),
                 view,
-                cost(effects, self.spec["minimize"]),
+                spent + sum((penalties or {}).values()),
                 trace.writes,
+                node.fees + (fee,),
+                penalties is not None,
             )
             if self._accept(child):
                 return child, self._actions(db)
@@ -286,6 +358,7 @@ class _Search:
                 child = self._try(work, root, key)
                 if child:
                     pending.append(child)
+            pending = [(n, keys) for n, keys in pending if self._active(n)]
             if self.stats["evaluations"] == self.budget and any(keys for _, keys in pending):
                 return self._result(False)
             # When the entire final layer fits, grouping by parent saves prefix
@@ -308,7 +381,7 @@ class _Search:
             pending.clear()
         while self.queue:
             _, _, key, node, rest = heappop(self.queue)
-            if self.seen[node.state] < len(node.path):
+            if not self._active(node):
                 continue
             if self.stats["evaluations"] == self.budget:
                 return self._result(False)
@@ -320,16 +393,27 @@ class _Search:
 
     def _result(self, exhaustive, stop="budget"):
         plans = []
+        returned = set()
         for hit in sorted(self.hits.values(), key=Node.rank):
             if len(plans) == self.limit:
                 break
+            group = hit.state
+            if "distinct_by" in self.spec:
+                by = self.spec["distinct_by"]
+                group = encode(pricing.choice(by, hit.view, changed(self.baseline, hit.view)))
+            if group in returned:
+                continue
             count = len(hit.path)
             used = self.stats["search_reads"] + self.stats["replay_reads"]
             if self.read_cap is not None and used + 1 + count > self.read_cap:
                 exhaustive, stop = False, "observations"
                 continue
             with sql.snapshot(self.base) as db, sql.transaction(db):
-                plan = _replay(db, self.app, self.spec, hit.path)
+                plan = _replay(db, self.app, self.spec, hit.path, fees=hit.fees)
+            if self.spec.get("action_costs") == "app":
+                self.stats["action_cost_calls"] += count
+            if plan["cost"] != hit.cost:
+                raise AdapterError("Inconsistent total during replay")
             self.stats["action_executions"] += count
             self.stats["replay_executions"] += count
             self.stats["action_lists"] += count
@@ -343,6 +427,7 @@ class _Search:
                         f"Inconsistent forward replay at step {i}. Check adapter determinism."
                     )
             plans.append(plan)
+            returned.add(group)
         return {
             "status": "found" if plans else ("unreachable" if exhaustive else "unknown"),
             "exhaustive": exhaustive,
@@ -361,7 +446,7 @@ class _Search:
             | {
                 "output_reads": self.stats["search_reads"] + self.stats["replay_reads"],
                 "states": len(self.seen),
-                "solutions": len(self.hits),
+                "solutions": len({n.state for n in self.hits.values()}),
                 "singletons_learned": len(self.guide.samples),
             },
             "obstacles": dict(self.obstacles.most_common(10)),
@@ -378,6 +463,9 @@ def preview(
     always=(),
     preserve=(),
     minimize=None,
+    action_costs=None,
+    max_cost=None,
+    distinct_by=None,
     max_steps=3,
     max_evaluations=1000,
     max_observations=None,
@@ -400,6 +488,7 @@ def preview(
     with sql.snapshot(db) as base:
         baseline, reads = sql.observe(base, app)
         spec = request(baseline, target, preserve, minimize, where, always)
+        pricing.prepare(spec, baseline, app, action_costs, max_cost, distinct_by)
         return _Search(
             base,
             app,

@@ -57,6 +57,7 @@ The integrator chooses the vocabulary, finite domains, exposed effects and real 
 
 ```python
 preview(db, app, *, target=None, where=(), always=(), preserve=(), minimize=None,
+        action_costs=None, max_cost=None, distinct_by=None,
         max_steps=3, max_evaluations=1000, max_observations=None, limit=3,
         strategy="guided")
 ```
@@ -93,21 +94,62 @@ Each item in `where` or `always` has exactly three keys. Choose one left operand
 - `terms` is a nonempty map from observation names to numeric coefficients. All values on both sides must be numbers. All six operators compare the resulting sum numerically. Numeric ordering and arithmetic use exact fractions of the decimal strings of the supplied Python numbers. A float may have lost precision before reaching the planner. Prefer integer minor units.
 - Invalid initial operand types or unknown names raise `ValueError`. A field that later disappears or no longer supports the comparison fails that condition.
 
-### Ranking and limits
+### Cost model
 
-`minimize` maps names to nonnegative integer penalties. Charge once per changed name in the final view. Nested values count as one observation. Split a nested value into named fields for finer control. Unlisted names cost zero. An empty map gives all states zero cost. By default, each initial observation costs one except exact target names and direct left-hand `field` names in `where`. Names used only in `terms` or `other` keep the default penalty.
+A plan's `cost` is the sum of its terminal `penalties` and its accumulated `action_cost`. All charges are nonnegative integer points. The optional `max_cost` ceiling is inclusive. The application uses the request in the selected plan, including its original rates. Preview again to change those rates.
 
-Rank by final cost and then by operation count. Return up to `limit` distinct final database states, one path per state. Ties are deterministic. An already satisfied goal admits an empty path. The `frontier` shows the lowest observed cost at each depth that improves upon shorter paths. This summary includes candidates beyond `limit` or outside the remaining replay budget. Only the entries in `plans` have passed independent replay. Use a smaller `max_steps` to request the shorter alternative explicitly.
+`minimize` prices differences between the initial and final views. It accepts either form for each name.
+
+| Entry | Charge |
+| --- | --- |
+| `"owner": 5` | Five points once if the final JSON value differs, including disappearance. Nested values count as one observation. |
+| `"hours": {"per_unit": 3}` | Three points per unit of absolute change. Moving from 10 to 8 or 12 costs six points. |
+| `"start": {"per_unit": 2}` | Two points per calendar day of absolute difference between canonical `YYYY-MM-DD` dates. |
+
+Flat weights may be zero. Per-unit rates are positive integers. Numeric changes use the same decimal fractions as comparisons. Each product rounds **up** to a whole point, so changing by 0.15 at a rate of 10 costs two points. Choose a larger scale to preserve finer distinctions. A missing or incompatible quantity makes an endpoint ineligible. Intermediate quantities can be restored. Use `always` or `preserve` for constraints throughout a plan.
+
+An explicit map leaves unlisted names unpriced. `minimize={}` counts only operation fees. If omitted, each initial observation costs one except exact target names and direct left-hand `field` names in `where`. Names used only in `terms` or `other` keep the default penalty.
+
+`action_costs` is optional. The default charges zero per operation. A rule list works without changing the adapter.
+
+```json
+{
+  "action_costs": [
+    {"match": {}, "cost": 1},
+    {"match": {"op": "assign", "task": "audit"}, "cost": 3}
+  ],
+  "max_cost": 12
+}
+```
+
+Every matching rule adds its fee on every use. Each named top-level action key must match its JSON value exactly. The empty match covers all operations. Here assigning the audit task costs four points, all other operations cost one. Fees remain charged even if a later action undoes the change.
+
+If fees depend on current state, pass `action_costs="app"` and implement the optional `app.action_cost(db, action)`. It must return a nonnegative integer from the **pre-operation** state for any enumerated action, even one the application might refuse. Use a deterministic, read-only lookup on the supplied connection. Keep price inputs in ordinary tables. Keep the lookup independent of `observe`. It runs on each attempted search edge and again on every verified and applied step. A changed quote invalidates a plan even if a later decrease would restore the same total. The adapter must still enforce any real spending or permission rules itself.
+
+### Choices and limits
+
+Rank by total cost and then by number of operations. Return up to `limit` distinct final database states, one path per state. An already satisfied goal admits an empty path. For requests with new pricing or grouping options, break ties lexicographically by the sequence of canonical JSON action strings.
+
+Use `distinct_by` to collapse similar results before spending the verification budget. For each group, the engine tries candidates in rank order. A verified plan includes its group in `choice`. If the best candidate needs more reads than remain, a shorter candidate can still qualify and the result is incomplete.
+
+| `distinct_by` | One result per |
+| --- | --- |
+| Omitted | Complete logical database state, including hidden records |
+| `["owner", "shift"]` | Combination of the named final values, distinguishing missing keys from nulls |
+| `"view"` | Entire final observation dictionary |
+| `"changes"` | Sorted set of changed observation names, ignoring their new values |
+
+Grouping affects selection only. Search still explores different states with identical observations, including their different permissions. `stats.solutions` counts eligible distinct states before grouping. The `frontier` shows the lowest observed cost at each depth that improves upon shorter paths, including cheaper routes to an identical end state. It can include candidates beyond `limit` or outside the remaining replay budget. Only `plans` have passed independent replay. Use a smaller `max_steps` to request the shorter alternative explicitly.
 
 | Limit | What it counts |
 | --- | --- |
 | `max_steps` | Operations per plan. Zero checks only the initial state. |
-| `max_evaluations` | Attempted search edges, including refusals, preservation failures and revisits. Prefix reconstruction and final verification add extra operations. |
+| `max_evaluations` | Attempted search edges, including refusals, unaffordable operations, preservation failures and revisits. Prefix reconstruction and final verification add extra operations. |
 | `max_observations` | Optional positive cap on actual calls to `observe` during preview, including baseline and independent verification. Apply runs separately. |
 
 A verified path of length *d* needs *d* + 1 fresh replay reads on top of search reads. Search reserves room for its best affordable candidate. An expensive discovery can still be skipped if verification no longer fits. A search may attempt one more edge to determine whether its state already has a cached view. If that edge needs a new reading beyond the available budget, search stops. `stop` is `observations` when the read cap prevents completion, `budget` when the edge budget stops search and `exhausted` on completion. Without a verified plan an incomplete result is `unknown`. A verified result can still have `exhaustive=false`.
 
-`stats.output_reads` equals `search_reads` (including baseline) plus `replay_reads`. `observation_cache_hits` counts reused readings. `action_executions` includes all attempted actions with `prefix_executions` and `replay_executions` broken out. `action_lists` counts permission enumerations. The session tool caps request parameters at host-provided values. These budgets impose no direct limits on SQL statements, rows read, memory or elapsed time.
+`stats.output_reads` equals `search_reads` (including baseline) plus `replay_reads`. `observation_cache_hits` counts reused readings. `action_executions` includes all attempted actions with `prefix_executions` and `replay_executions` broken out. `action_lists` counts permission enumerations. For version 3 requests, `cost_pruned` counts operations skipped before execution because their fee alone would take accumulated charges over the ceiling. `action_cost_calls` counts calls to the optional adapter lookup during search and verification. The session tool caps search budgets at host-provided values. These budgets impose no direct limits on SQL statements, rows read, memory or elapsed time.
 
 ## How search works
 
@@ -115,13 +157,17 @@ The planner takes a private SQLite backup and measures single actions against it
 
 Guided search estimates remaining numeric and ISO date differences by composing measured changes on both sides of each comparison. Other JSON outputs use equality. Column reads and writes from SQLite, including trigger bodies, suggest action dependencies even when neither action individually affects a goal. New permissions, possible overwrites of the same priced field, and observed preservation failures influence priority. When all remaining two-step candidates fit the budget, search groups them by prefix to reduce work. These traces can include potential reads or writes that never affected a row. They guide ordering only. A choice that appears useless, harmful, redundant or noncommuting is still eligible for replay. Use `strategy="breadth"` for a deterministic breadth-first comparison. Both strategies can spend the full budget.
 
-After a step, a logical fingerprint covers schema definitions, rows, row identities, user version, application ID and SQLite sequences. Hidden state matters even when observations agree. Within one search the engine stores one view per logical fingerprint, including states that fail a preservation check. It never infers that two operations commute. A ledger, trigger or hidden permission change makes a different state even when the view is unchanged. New previews, verification and apply always read afresh. A previously reached identical state at an equal or smaller depth needs no second expansion. A shorter path reopens the state. This works because permissions and future behavior depend only on state, preserved invariants hold along every surviving path, and ranking uses terminal changes and path length. Budget termination remains inconclusive unless all eligible continuations have been considered. Full exhaustion establishes the best costs only within the given depth and operation set.
+After a step, a logical fingerprint covers schema definitions, rows, row identities, user version, application ID and SQLite sequences. Hidden state matters even when observations agree. Within one search the engine stores one view per logical fingerprint, including states that fail a preservation check. It never infers that two operations commute. A ledger, trigger or hidden permission change makes a different state even when the view is unchanged. New previews, verification and apply always read afresh.
 
-Both search and replay scan logical tables. Memory grows with cached views and remaining operation choices. Large databases, huge action spaces and long horizons can be expensive. The guidance makes no universal speed guarantee. The tests include canceling pairs, purely three-way effects, counterproductive first steps and a hidden SQL dependency.
+For an identical logical state, search keeps each route that trades fewer steps for higher accumulated fees. A route using no more steps and no more fees can take the same suffix, with the same permissions, future charges and terminal changes. It can therefore replace the other route. Zero-fee cycles lose on length. With tied costs and lengths the deterministic tie rule selects a single prefix. This reasoning requires all inputs to future behavior to be captured in logical state. For example, put any applicable history of prior discounts in a table.
+
+Only irreversible operation charges can rule out a prefix on cost alone. A temporarily expensive change to an observation can be undone later. Budget termination remains inconclusive unless all eligible continuations have been considered. Full exhaustion establishes the best costs only within the given depth and operation set.
+
+Both search and replay scan logical tables. Memory grows with cached views, surviving routes and remaining operation choices. Large databases, huge action spaces and long horizons can be expensive. The guidance makes no universal speed guarantee. The tests include canceling pairs, purely three-way effects, counterproductive first steps and a hidden SQL dependency.
 
 ## Preview evidence and transaction boundary
 
-Every returned plan gets a separate full replay from the same untouched snapshot. The engine re-enumerates permitted operations, checks constraints and compares step fingerprints and observed changes with search. Exact requests retain version 1 plans. Plans containing comparison clauses use version 2. Both are accepted by the current package. Each plan includes the ordered actions, initial and final fingerprints, request, observed before/after changes, per-step changes, cost contributions and changed-row counts by table. Row counts are net differences keyed by rowid or the primary key for WITHOUT ROWID tables. A key change can appear as deletion plus insertion. A restored value can disappear from the net result and still appear in step evidence. Values the app never exposes are visible only through fingerprints and table summaries.
+Every returned plan gets a separate full replay from the same untouched snapshot. The engine re-enumerates permitted operations, checks constraints and compares step fingerprints and observed changes with search. Existing exact requests retain version 1 plans and comparison requests retain version 2. A per-unit rate, operation fees, a ceiling or explicit grouping selects version 3. The current package accepts all three. Version 3 reports each step’s fee and the total operation charge. Its apply receipt includes the verified cost breakdown. Each plan includes the ordered actions, initial and final fingerprints, request, observed before/after changes, per-step changes, cost contributions and changed-row counts by table. Row counts are net differences keyed by rowid or the primary key for WITHOUT ROWID tables. A key change can appear as deletion plus insertion. A restored value can disappear from the net result and still appear in step evidence. Values the app never exposes are visible only through fingerprints and table summaries.
 
 `inverse.apply(db, app, plan)` takes a write lock with `BEGIN IMMEDIATE` before comparing state. It rejects changed contents, observations, permissions or replay effects. Each step must reproduce the selected fingerprints and observed changes. Only a matching final replay commits. A failed apply rolls back the whole transaction, including trigger writes. A concurrent writer may produce SQLite's lock error. No undo after a successful commit is provided. Returning to the same logical contents is considered the same state.
 

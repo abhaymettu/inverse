@@ -78,6 +78,37 @@ inverse preview shop basket.sqlite < examples/shop.json
 
 The original total is **$59.60**. Adding a pack of clips or two fuses brings it down to **$55.00** by unlocking free shipping. The first fuse alone raises the total to $61.80. The request prices a change to the fuse line below a change to the clips line, so two additions win. Both preserve the original lamp and cable quantities, shipping service and arrival time. The replay also reports the stock and ledger changes made by a SQL trigger.
 
+## Price the work and compare alternatives
+
+The cheapest plan depends on what the extra work costs. Suppose each addition adds three handling points. Keep the same penalties for changing basket lines and set a ceiling of seven points.
+
+```python
+import sqlite3
+import inverse
+from inverse.examples import shop
+
+db = sqlite3.connect(":memory:")
+shop.seed(db)
+options = inverse.preview(
+    db, shop, target={"total_cents": 5500},
+    preserve=["units.lamp", "units.cable", "service", "days_to_arrival"],
+    minimize={"units.clips": 3, "units.fuse": 1, "units.bulb": 2},
+    action_costs=[{"match": {"op": "add"}, "cost": 3}],
+    max_cost=7, distinct_by=["units.clips", "units.fuse"], max_steps=2,
+)
+for plan in options["plans"]:
+    print(plan["cost"], plan["choice"])
+# 6 {'units.clips': 1, 'units.fuse': 0}
+# 7 {'units.clips': 0, 'units.fuse': 2}
+db.close()
+```
+
+Clips now win. One change to the clips line costs three points, plus three for handling. The fuse line costs one point, plus six for two separate additions. At a ceiling of six, only the clips qualify.
+
+To price each unit of change, use a rate such as `minimize={"units.fuse": {"per_unit": 2}, "units.clips": 3}`. This charges four points for changing the fuse quantity by two. Rates also work on dates, in calendar days. Set `minimize={}` to count operation fees alone.
+
+`distinct_by` keeps the best verified plan for each combination of listed final values. In the scheduler, `distinct_by=["owner.ingest"]` reduces four assignments to two choices, one for each possible owner of ingest. You can also group by the entire visible result (`"view"`) or by which names change (`"changes"`).
+
 ## Ask for a range or a relationship
 
 Suppose checkout must finish at or below $55, with shipping below tax. The total may rise temporarily, up to $62. State those rules in the request. The same basket code works unchanged.
@@ -136,7 +167,7 @@ Apply is disabled by default. When enabled, `host.call("inverse_apply", {"plan_i
 - **unknown** means a budget ran out before any plan could be verified.
 - **unreachable** means all reachable states within the stated depth were exhausted under the forward contract. A longer plan might work.
 
-`exhaustive` distinguishes complete and partial searches even when alternatives exist. Costs refer to changes in the final named observations. The `frontier` summarizes observed costs by depth, including candidates that might still need verification. Choose only from `plans`.
+`exhaustive` distinguishes complete and partial searches even when alternatives exist. Costs include final observation penalties and any requested operation fees. The `frontier` summarizes observed costs by depth, including candidates that might still need verification. Choose only from `plans`.
 
 Set `max_observations` to cap actual calls to the calculation, including independent verification. Look at `stats.output_reads` and `stats.observation_cache_hits` to see the work done and calls avoided. Search reuses observations only for an identical logical database state during that preview. Apply always checks afresh.
 
