@@ -1,7 +1,7 @@
 """Search and execution. Only a successful locked replay can commit."""
 
 import json
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import dataclass
 from functools import cached_property
 from heapq import heappop, heappush
@@ -201,11 +201,19 @@ class _Search:
             "prefix_executions": 0,
         }
         if self.version == 3:
-            self.stats.update(cost_pruned=0, action_cost_calls=0)
+            self.stats.update(cost_pruned=0, action_cost_calls=0, advance_quotes=0)
         self.obstacles = Counter()
         self.queue = []
         self.seen = {}
         self.hits = {}
+        self.quotes = {}
+        # An exact target fixes part of the terminal penalty. Other changes
+        # (even an expensive detour) may disappear before the final state.
+        self.cost_floor = None
+        if strategy == "guided" and read_cap is not None and "action_costs" in spec:
+            required = changed(baseline, baseline | spec["target"])
+            fixed = pricing.penalties(required, spec["minimize"])
+            self.cost_floor = sum((fixed or {}).values())
 
     def _actions(self, db):
         self.stats["action_lists"] += 1
@@ -300,7 +308,7 @@ class _Search:
         self.views[state] = view
         return view
 
-    def _try(self, db, node, key):
+    def _restore(self, db, node):
         # Reuse exactly one private parent. Every edge is rolled back, including
         # partially written rejections. Switching parents rebuilds from the
         # immutable snapshot. No frontier-sized pool of database copies.
@@ -315,11 +323,19 @@ class _Search:
                 if sql.State(db).id != node.state:
                     raise AdapterError("Prefix replay changed state. Check adapter determinism.")
             self.current_path = node.path
+
+    def _quote(self, db, key):
+        if self.spec.get("action_costs") == "app":
+            self.stats["action_cost_calls"] += 1
+        return pricing.quote(db, self.app, self.spec, key)
+
+    def _try(self, db, node, key):
+        self._restore(db, node)
         self.stats["evaluations"] += 1
         with sql.transaction(db):
-            fee = pricing.quote(db, self.app, self.spec, key)
-            if self.spec.get("action_costs") == "app":
-                self.stats["action_cost_calls"] += 1
+            fee = self.quotes.pop((node.path, key), None)
+            if fee is None:
+                fee = self._quote(db, key)
             spent = node.spent + fee
             # Only paid operation charges are irreversible. A subsequent
             # operation can reduce or entirely repair a terminal penalty.
@@ -362,6 +378,79 @@ class _Search:
                 return child, self._actions(db)
         return None
 
+    def _seek_cheaper(self, singles=0):
+        if self.cost_floor is None or not self.hits or self.stats["evaluations"] >= self.budget:
+            return False
+        if singles:
+            # Finish learning single actions if we can also afford all their replays.
+            slots = min(self.limit, len(self.groups) + singles)
+            if self.read_cap - self.stats["search_reads"] >= singles + 2 * slots:
+                return False
+        chosen, _ = self._selection()
+        return bool(chosen) and chosen[0].cost > self.cost_floor
+
+    def _improve(self, work, pending):
+        """One bounded pass over cheaper routes. Return every untried edge."""
+        floor, self.cost_floor = self.cost_floor, None
+        allowance = min(self.read_cap, self.budget - self.stats["evaluations"])
+        opened = []
+        heap = []
+
+        def offer(node, keys):
+            if keys and self._active(node):
+                rest = dict.fromkeys(keys)
+                opened.append((node, rest))
+                # Price a parent lazily. Its outgoing fees cannot be negative.
+                heappush(heap, (node.spent, len(node.path), 0, (), node.path, "", node, rest))
+
+        for node, keys in pending:
+            offer(node, keys)
+        blocked = False
+        while heap and self.stats["evaluations"] < self.budget:
+            charge, depth, priced, _, _, key, node, rest = heappop(heap)
+            # The first witness stays affordable. _view protects its reads,
+            # and a dominating replacement needs at most as many reads.
+            selected, _ = self._selection()
+            first = selected[0]
+            if charge + floor >= first.cost:
+                break
+            if not self._active(node) or depth + 2 > self.read_cap - self.stats["search_reads"]:
+                continue
+            if not priced:
+                if blocked or not allowance:
+                    continue
+                if self.spec["action_costs"] == "app":
+                    self._restore(work, node)
+                with sql.transaction(work):
+                    for key in rest:
+                        sample = self.guide.samples.get(key)
+                        if sample and sample.violated:
+                            continue
+                        fee = self._quote(work, key)
+                        self.quotes[node.path, key] = fee
+                        self.stats["advance_quotes"] += 1
+                        total = node.spent + fee
+                        if total + floor < first.cost:
+                            score = self.guide.score(node, key) if depth else ()
+                            heappush(heap, (total, depth, 1, score, node.path, key, node, rest))
+                        allowance -= 1
+                        if not allowance:
+                            break
+                continue
+            del rest[key]
+            try:
+                child = self._try(work, node, key)
+            except _ReadLimit:
+                # Another priced edge might reach a known state for a lower fee.
+                # Never claim exhaustion after skipping even one unseen state.
+                blocked = True
+                continue
+            if child:
+                offer(*child)
+        if blocked:
+            raise _ReadLimit
+        return [(node, keys) for node, keys in opened if self._active(node)]
+
     def run(self):
         failed = violations(self.baseline, self.spec)
         if failed:
@@ -376,14 +465,18 @@ class _Search:
 
     def _search(self, work):
         root = Node((), (self.root_id,), self.baseline, 0, set())
-        # Finish the one-operation probes before fitting continuation priorities.
         if self._accept(root, {}):
-            choices = self._actions(self.base)
+            choices = deque(self._actions(self.base))
             pending = []
-            for key in choices:
+            while choices:
                 if self.stats["evaluations"] == self.budget:
                     return self._result(False)
-                child = self._try(work, root, key)
+                if self._seek_cheaper(len(choices)):
+                    pending = self._improve(work, [(root, choices), *pending])
+                    # The zero-length label is always active, even after a cycle.
+                    choices = deque(pending.pop(0)[1])
+                    continue
+                child = self._try(work, root, choices.popleft())
                 if child:
                     pending.append(child)
             pending = [(n, keys) for n, keys in pending if self._active(n)]
@@ -408,6 +501,15 @@ class _Search:
                 self._expand(*child)
             pending.clear()
         while self.queue:
+            if self._seek_cheaper():
+                pending = [
+                    (node, [key, *(k for _, k in rest)]) for _, _, key, node, rest in self.queue
+                ]
+                self.queue.clear()
+                for node, keys in self._improve(work, pending):
+                    self._expand(node, keys)
+                pending.clear()
+                continue
             _, _, key, node, rest = heappop(self.queue)
             if not self._active(node):
                 continue

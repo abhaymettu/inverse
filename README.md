@@ -177,6 +177,8 @@ For example, add `max_observations=75` to the first scheduler request. Search us
 
 Inverse saves room for the cheapest plan it can verify so far. It fits as many additional distinct choices as possible up to `limit`, sometimes taking a shorter, costlier route for a later choice. Reserving reads can leave a cheaper plan undiscovered. Set `limit=1` to spend more of a tight budget looking for one low-cost plan.
 
+When you specify both operation fees and a read cap, guided search first secures a plan it can afford to replay. It can then compare open routes using their quoted fees. A less expensive prefix gets a chance before extra alternatives consume the budget. It may still lead to a dead end. `stats.advance_quotes` counts prices checked ahead of execution, and `stats.action_cost_calls` includes every application price lookup. See the [ordering and cost limits](docs/contract.md#looking-for-cheaper-routes-under-a-read-cap).
+
 Inspect `stats.search_reads`, `stats.replay_reads` and their sum, `stats.output_reads`. Search reuses a reading only for an identical logical database state during that preview. `stats.observation_cache_hits` counts those savings. Apply always checks afresh.
 
 The engine uses measured single-operation effects and SQL dependencies to prioritize candidates. Interactions can defeat those predictions. Only forward execution determines eligibility and effects.
