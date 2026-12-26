@@ -55,27 +55,73 @@ The integrator chooses the vocabulary, finite domains, exposed effects and real 
 
 ## Request and ranking
 
-`preview(db, app, *, target, preserve=(), minimize=None, max_steps=3, max_evaluations=1000, limit=3, strategy="guided")` returns a JSON-compatible dictionary.
+```python
+preview(db, app, *, target=None, where=(), always=(), preserve=(), minimize=None,
+        max_steps=3, max_evaluations=1000, max_observations=None, limit=3,
+        strategy="guided")
+```
 
-- `target` is a nonempty map of names to final values. Names in the request must exist initially. JSON comparison ignores object key order and distinguishes missing values, null, booleans, integers and floats. Use integer minor units for money.
-- `preserve` names must equal the original values after **every** operation. Temporary damage followed by repair is ineligible. Preconditions inside a single operation remain the application's responsibility.
-- `minimize` maps names to nonnegative integer penalties. Add a penalty once per changed name in the final view. A nested value counts as one observation. Split it into named fields for finer control. Unlisted names cost zero. Omitting the map prices every original non-target name at one. An empty map gives all states zero cost.
-- Rank by final cost and then by number of operations. Return up to `limit` distinct final database states, one path per state. Ties are deterministic. Different sequences with the same final state share a result. An already satisfied goal admits an empty path.
-- The budget counts attempted search edges, including refusals, preservation failures and revisits. Prefix reconstruction and final verification use extra work. `stats.action_executions` includes both, with `prefix_executions` and `replay_executions` broken out. `stats.output_reads` counts all observer calls and `action_lists` counts permission enumerations. The budget places no direct limit on SQL statements, rows read, memory, or elapsed time. The session tool caps the requested search parameters at host-provided values.
+Supply a nonempty `target` object, final `where` clauses or both. Every condition must pass. The result is a JSON-compatible dictionary. All named observations must exist initially.
+
+| Parameter | When checked | Meaning |
+| --- | --- | --- |
+| `target` | Final state | Match each specified observation to its exact JSON value. |
+| `where` | Final state | Satisfy each comparison, including both ends of a range. |
+| `preserve` | After each operation | Keep each listed observation equal to its initial value. |
+| `always` | Initial state and after each operation | Satisfy every comparison even if later operations could repair a violation. |
+
+An initial `always` violation rules out every path, including an empty path. Rules inside a single operation remain the application's responsibility.
+
+### Comparisons
+
+Each item in `where` or `always` has exactly three keys. Choose one left operand (`field` or `terms`), an `op` and one right operand (`value` or `other`). The following final request sets an inclusive range, compares two readings and limits the difference between them.
+
+```json
+{
+  "where": [
+    {"field": "output", "op": ">=", "value": 10},
+    {"field": "output", "op": "<=", "value": 15},
+    {"field": "output", "op": "<=", "other": "capacity"},
+    {"terms": {"capacity": 1, "output": -1}, "op": "<=", "value": 2}
+  ]
+}
+```
+
+- `field` and `other` are exact observation names. A dot has no special meaning. `value` is a literal. The engine accepts no SQL or code expressions.
+- With a direct field, `==` and `!=` use the same JSON comparison as `target`. Object key order is immaterial. Null, booleans, integers and floats are distinct. A missing field fails even `!=`.
+- Ordered comparisons (`<`, `<=`, `>`, `>=`) require either two finite numbers or two dates in canonical `YYYY-MM-DD` form. Booleans are excluded.
+- `terms` is a nonempty map from observation names to numeric coefficients. All values on both sides must be numbers. All six operators compare the resulting sum numerically. Numeric ordering and arithmetic use exact fractions of the decimal strings of the supplied Python numbers. A float may have lost precision before reaching the planner. Prefer integer minor units.
+- Invalid initial operand types or unknown names raise `ValueError`. A field that later disappears or no longer supports the comparison fails that condition.
+
+### Ranking and limits
+
+`minimize` maps names to nonnegative integer penalties. Charge once per changed name in the final view. Nested values count as one observation. Split a nested value into named fields for finer control. Unlisted names cost zero. An empty map gives all states zero cost. By default, each initial observation costs one except exact target names and direct left-hand `field` names in `where`. Names used only in `terms` or `other` keep the default penalty.
+
+Rank by final cost and then by operation count. Return up to `limit` distinct final database states, one path per state. Ties are deterministic. An already satisfied goal admits an empty path. The `frontier` shows the lowest observed cost at each depth that improves upon shorter paths. This summary includes candidates beyond `limit` or outside the remaining replay budget. Only the entries in `plans` have passed independent replay. Use a smaller `max_steps` to request the shorter alternative explicitly.
+
+| Limit | What it counts |
+| --- | --- |
+| `max_steps` | Operations per plan. Zero checks only the initial state. |
+| `max_evaluations` | Attempted search edges, including refusals, preservation failures and revisits. Prefix reconstruction and final verification add extra operations. |
+| `max_observations` | Optional positive cap on actual calls to `observe` during preview, including baseline and independent verification. Apply runs separately. |
+
+A verified path of length *d* needs *d* + 1 fresh replay reads on top of search reads. Search reserves room for its best affordable candidate. An expensive discovery can still be skipped if verification no longer fits. A search may attempt one more edge to determine whether its state already has a cached view. If that edge needs a new reading beyond the available budget, search stops. `stop` is `observations` when the read cap prevents completion, `budget` when the edge budget stops search and `exhausted` on completion. Without a verified plan an incomplete result is `unknown`. A verified result can still have `exhaustive=false`.
+
+`stats.output_reads` equals `search_reads` (including baseline) plus `replay_reads`. `observation_cache_hits` counts reused readings. `action_executions` includes all attempted actions with `prefix_executions` and `replay_executions` broken out. `action_lists` counts permission enumerations. The session tool caps request parameters at host-provided values. These budgets impose no direct limits on SQL statements, rows read, memory or elapsed time.
 
 ## How search works
 
 The planner takes a private SQLite backup and measures single actions against it. A second working copy caches one prefix. Each candidate extension runs in a transaction that always rolls back. Changing prefixes restores the frozen source and reapplies the known path. A failed write cannot affect the next candidate.
 
-Guided search estimates remaining numeric and ISO date differences by composing measured changes. Other JSON outputs use equality. Column reads and writes from SQLite, including trigger bodies, suggest action dependencies even when neither action individually affects a goal. New permissions, possible overwrites of the same priced field, and observed preservation failures influence priority. When all remaining two-step candidates fit the budget, search groups them by prefix to reduce work. These traces can include potential reads or writes that never affected a row. They guide ordering only. A choice that appears useless, harmful, redundant or noncommuting is still eligible for replay. Use `strategy="breadth"` for a deterministic breadth-first comparison. Both strategies can spend the full budget.
+Guided search estimates remaining numeric and ISO date differences by composing measured changes on both sides of each comparison. Other JSON outputs use equality. Column reads and writes from SQLite, including trigger bodies, suggest action dependencies even when neither action individually affects a goal. New permissions, possible overwrites of the same priced field, and observed preservation failures influence priority. When all remaining two-step candidates fit the budget, search groups them by prefix to reduce work. These traces can include potential reads or writes that never affected a row. They guide ordering only. A choice that appears useless, harmful, redundant or noncommuting is still eligible for replay. Use `strategy="breadth"` for a deterministic breadth-first comparison. Both strategies can spend the full budget.
 
-After a step, a logical fingerprint covers schema definitions, rows, row identities, user version, application ID and SQLite sequences. Hidden state matters even when observations agree. A previously reached identical state at an equal or smaller depth needs no second expansion. A shorter path reopens the state. This works because permissions and future behavior depend only on state, preserved invariants hold along every surviving path, and ranking uses terminal changes and path length. Budget termination remains inconclusive unless all eligible continuations have been considered. Full exhaustion establishes the best costs only within the given depth and operation set.
+After a step, a logical fingerprint covers schema definitions, rows, row identities, user version, application ID and SQLite sequences. Hidden state matters even when observations agree. Within one search the engine stores one view per logical fingerprint, including states that fail a preservation check. It never infers that two operations commute. A ledger, trigger or hidden permission change makes a different state even when the view is unchanged. New previews, verification and apply always read afresh. A previously reached identical state at an equal or smaller depth needs no second expansion. A shorter path reopens the state. This works because permissions and future behavior depend only on state, preserved invariants hold along every surviving path, and ranking uses terminal changes and path length. Budget termination remains inconclusive unless all eligible continuations have been considered. Full exhaustion establishes the best costs only within the given depth and operation set.
 
-Both search and replay scan logical tables, and the frontier stores remaining operation choices. Large databases, huge action spaces and long horizons can be expensive. The guidance makes no universal speed guarantee. The tests include canceling pairs, purely three-way effects, counterproductive first steps and a hidden SQL dependency.
+Both search and replay scan logical tables. Memory grows with cached views and remaining operation choices. Large databases, huge action spaces and long horizons can be expensive. The guidance makes no universal speed guarantee. The tests include canceling pairs, purely three-way effects, counterproductive first steps and a hidden SQL dependency.
 
 ## Preview evidence and transaction boundary
 
-Every returned plan gets a separate full replay from the same untouched snapshot. The engine re-enumerates permitted operations and checks constraints at every step. Each plan includes the ordered actions, initial and final fingerprints, request, observed before/after changes, per-step changes, cost contributions and changed-row counts by table. Row counts are net differences keyed by rowid or the primary key for WITHOUT ROWID tables. A key change can appear as deletion plus insertion. A restored value can disappear from the net result and still appear in step evidence. Values the app never exposes are visible only through fingerprints and table summaries.
+Every returned plan gets a separate full replay from the same untouched snapshot. The engine re-enumerates permitted operations, checks constraints and compares step fingerprints and observed changes with search. Exact requests retain version 1 plans. Plans containing comparison clauses use version 2. Both are accepted by the current package. Each plan includes the ordered actions, initial and final fingerprints, request, observed before/after changes, per-step changes, cost contributions and changed-row counts by table. Row counts are net differences keyed by rowid or the primary key for WITHOUT ROWID tables. A key change can appear as deletion plus insertion. A restored value can disappear from the net result and still appear in step evidence. Values the app never exposes are visible only through fingerprints and table summaries.
 
 `inverse.apply(db, app, plan)` takes a write lock with `BEGIN IMMEDIATE` before comparing state. It rejects changed contents, observations, permissions or replay effects. Each step must reproduce the selected fingerprints and observed changes. Only a matching final replay commits. A failed apply rolls back the whole transaction, including trigger writes. A concurrent writer may produce SQLite's lock error. No undo after a successful commit is provided. Returning to the same logical contents is considered the same state.
 

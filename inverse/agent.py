@@ -3,6 +3,7 @@
 import json
 
 from . import _store as sql
+from ._conditions import OPS
 from ._data import InvalidPlan, encode, validate
 from ._engine import apply, preview
 
@@ -20,10 +21,49 @@ def _tool(name, description, properties, required=()):
     }
 
 
+def _conditions(description):
+    return {
+        "type": "array",
+        "minItems": 1,
+        "description": description,
+        "items": {
+            "type": "object",
+            "properties": {
+                "field": {"type": "string"},
+                "terms": {
+                    "type": "object",
+                    "minProperties": 1,
+                    "additionalProperties": {"type": "number"},
+                    "description": "Weighted sum of numeric fields on the left.",
+                },
+                "op": {"enum": list(OPS)},
+                "other": {"type": "string", "description": "Right-hand field name."},
+                "value": {"description": "Right-hand literal, including a number or YYYY-MM-DD."},
+            },
+            "required": ["op"],
+            "additionalProperties": False,
+            "allOf": [
+                {"oneOf": [{"required": ["field"]}, {"required": ["terms"]}]},
+                {"oneOf": [{"required": ["other"]}, {"required": ["value"]}]},
+            ],
+        },
+    }
+
+
 class Agent:
     """One session per connection and caller. A fresh preview replaces the selection."""
 
-    def __init__(self, db, app, *, allow_apply=False, max_steps=3, max_evaluations=1000, limit=3):
+    def __init__(
+        self,
+        db,
+        app,
+        *,
+        allow_apply=False,
+        max_steps=3,
+        max_evaluations=1000,
+        max_observations=None,
+        limit=3,
+    ):
         self.db, self.app = db, app
         if type(allow_apply) is not bool:
             raise ValueError("allow_apply must be a boolean")
@@ -32,6 +72,11 @@ class Agent:
         self.bounds = {"max_steps": max_steps, "max_evaluations": max_evaluations, "limit": limit}
         if any(type(v) is not int or v < int(k == "limit") for k, v in self.bounds.items()):
             raise ValueError("Invalid session bounds")
+        if max_observations is not None and (
+            type(max_observations) is not int or max_observations < 1
+        ):
+            raise ValueError("max_observations must be a positive integer or None")
+        self.bounds["max_observations"] = max_observations
 
     def tools(self):
         """Return provider-neutral function definitions with JSON Schema parameters."""
@@ -46,6 +91,10 @@ class Agent:
                         "minProperties": 1,
                         "description": "Required final values by observation name.",
                     },
+                    "where": _conditions("Final conditions. Use two comparisons for a range."),
+                    "always": _conditions(
+                        "Conditions that must hold initially and after every step."
+                    ),
                     "preserve": {
                         "type": "array",
                         "items": {"type": "string"},
@@ -57,13 +106,17 @@ class Agent:
                         "description": "Penalty per changed name in the final view.",
                     },
                     **{
-                        k: {"type": "integer", "minimum": int(k == "limit"), "maximum": v}
+                        k: {
+                            "type": "integer",
+                            "minimum": int(k in ("limit", "max_observations")),
+                            **({"maximum": v} if v is not None else {}),
+                        }
                         for k, v in self.bounds.items()
                     },
                 },
-                ["target"],
             ),
         ]
+        result[1]["parameters"]["anyOf"] = [{"required": ["target"]}, {"required": ["where"]}]
         if self.allow_apply:
             result.append(
                 _tool(
@@ -86,14 +139,16 @@ class Agent:
                 return sql.observe(db, self.app)[0]
         if name == "inverse_preview":
             self._pending.clear()
-            if "target" not in arguments or arguments.keys() - (
-                self.bounds.keys() | {"target", "preserve", "minimize"}
+            if not ({"target", "where"} & arguments.keys()) or arguments.keys() - (
+                self.bounds.keys() | {"target", "where", "always", "preserve", "minimize"}
             ):
                 raise ValueError("Invalid preview parameters")
             for key, maximum in self.bounds.items():
                 requested = arguments.get(key, maximum)
-                if type(requested) is not int or requested > maximum:
-                    raise ValueError(f"{key} must be an integer <= {maximum}")
+                if maximum is None and key not in arguments:
+                    continue
+                if type(requested) is not int or (maximum is not None and requested > maximum):
+                    raise ValueError(f"Invalid {key} for session bounds")
             result = preview(self.db, self.app, **(self.bounds | arguments))
             self._pending = {p["id"]: encode(p) for p in result["plans"]}
             return result

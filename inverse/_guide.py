@@ -1,21 +1,9 @@
 """Guess a useful *order* for legal edges. No guess ever removes an edge."""
 
 from dataclasses import dataclass
-from datetime import date
-from fractions import Fraction
 
+from ._conditions import fields, residual, scalar
 from ._data import cost, encode
-
-
-def number(value):
-    if type(value) in (float, int):
-        return Fraction(str(value))
-    if type(value) is str and len(value) == 10:
-        try:
-            return Fraction(date.fromisoformat(value).toordinal())
-        except ValueError:
-            pass
-    return None
 
 
 def overlap(writes, reads):
@@ -28,43 +16,42 @@ class Sample:
     effects: dict
     reads: set
     writes: set
+    violated: bool
 
 
 class Guide:
-    def __init__(self, baseline, target, weights, reads, fixed):
+    def __init__(self, baseline, spec, reads):
         self.baseline = baseline
-        self.target = target
-        self.weights = weights
+        self.clauses = list(spec.get("where", ())) + [
+            {"field": k, "op": "==", "value": v} for k, v in spec["target"].items()
+        ]
+        self.names = set().union(*(fields(c) for c in self.clauses))
+        self.weights = spec["minimize"]
         self.view_reads = reads
-        self.fixed = fixed
         self.samples = {}
         self.useful_reads = set()
 
-    def learn(self, key, effects, trace):
-        self.samples[key] = Sample(effects, trace.reads, trace.writes)
-        if effects.keys() & self.target.keys():
+    def learn(self, key, effects, trace, violated):
+        self.samples[key] = Sample(effects, trace.reads, trace.writes, violated)
+        if effects.keys() & self.names:
             self.useful_reads.update(trace.reads)
 
     def residual(self, view, effects):
-        """Try composing measured singleton effects with the current forward view."""
-        distance = 0
-        for name, goal in self.target.items():
-            change = effects.get(name, {})
-            if change and "after" not in change:
-                distance += 1
-                continue
-            guess = change.get("after", view.get(name))
-            if name not in view and not change:
-                distance += 1
-                continue
-            here, want = number(view.get(name)), number(goal)
-            start, end = number(self.baseline[name]), number(guess)
-            if None not in (here, want, start, end):
-                predicted = here + end - start if change else here
-                distance += abs(want - predicted) / max(1, abs(want - start))
-            else:
-                distance += int(encode(guess) != encode(goal))
-        return distance
+        """Apply measured changes to both sides of each requested relation."""
+
+        def guess(name):
+            return effects[name].get("after") if name in effects else view.get(name)
+
+        def predict(name):
+            here = scalar(view.get(name))
+            if name not in effects:
+                return here
+            start, end = scalar(self.baseline[name]), scalar(guess(name))
+            if None in (start, end, here):
+                return None
+            return here + end - start
+
+        return sum(residual(c, self.baseline, predict, guess) for c in self.clauses)
 
     def score(self, node, key):
         sample = self.samples.get(key)
@@ -85,7 +72,7 @@ class Guide:
         # Prefer exact predicted hits. For imperfect guesses, measured dependencies
         # and low collateral costs are stronger evidence than small distance gains.
         return (
-            bool(self.fixed.keys() & effects.keys()),
+            bool(sample and sample.violated),
             conflict,
             distance != 0,
             -int(upstream),

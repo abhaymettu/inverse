@@ -78,6 +78,35 @@ inverse preview shop basket.sqlite < examples/shop.json
 
 The original total is **$59.60**. Adding a pack of clips or two fuses brings it down to **$55.00** by unlocking free shipping. The first fuse alone raises the total to $61.80. The request prices a change to the fuse line below a change to the clips line, so two additions win. Both preserve the original lamp and cable quantities, shipping service and arrival time. The replay also reports the stock and ledger changes made by a SQL trigger.
 
+## Ask for a range or a relationship
+
+Suppose checkout must finish at or below $55, with shipping below tax. The total may rise temporarily, up to $62. State those rules in the request. The same basket code works unchanged.
+
+```python
+import sqlite3
+import inverse
+from inverse.examples import shop
+
+db = sqlite3.connect(":memory:")
+shop.seed(db)
+options = inverse.preview(
+    db, shop,
+    where=[
+        {"field": "total_cents", "op": "<=", "value": 5500},
+        {"field": "shipping_cents", "op": "<", "other": "tax_cents"},
+    ],
+    always=[{"field": "total_cents", "op": "<=", "value": 6200}],
+    preserve=["units.lamp", "units.cable", "service", "days_to_arrival"],
+    minimize={"units.clips": 3, "units.fuse": 1, "units.bulb": 2},
+    max_steps=2, max_observations=100,
+)
+print(options["frontier"])
+# [{'steps': 1, 'cost': 3}, {'steps': 2, 'cost': 1}]
+db.close()
+```
+
+Lower the `always` ceiling to 6000 and the cheaper two-step route disappears. A final `where` condition alone permits the temporary increase. Use two comparisons for a range, or `{"terms": {"subtotal_cents": 1, "tax_cents": 1}, "op": "<=", "value": 5500}` to bound a sum.
+
 ## Give an agent tools
 
 Bind the trusted app and connection in the host. Register the function descriptions from `tools()` with your agent runtime and dispatch parsed calls to `call(name, arguments)`. Each session has its own budgets and pending choices.
@@ -104,10 +133,14 @@ Apply is disabled by default. When enabled, `host.call("inverse_apply", {"plan_i
 ## Read the result
 
 - **found** means at least one alternative passed fresh replay. A partial search may still have missed a cheaper plan.
-- **unknown** means a budget stopped the search before it found a solution.
+- **unknown** means a budget ran out before any plan could be verified.
 - **unreachable** means all reachable states within the stated depth were exhausted under the forward contract. A longer plan might work.
 
-`exhaustive` distinguishes complete and partial searches even when alternatives exist. Costs refer to changes in the final named observations. The engine uses measured single-operation effects and SQL dependencies to prioritize candidates. Interactions can defeat those predictions. Only forward execution determines eligibility and effects.
+`exhaustive` distinguishes complete and partial searches even when alternatives exist. Costs refer to changes in the final named observations. The `frontier` summarizes observed costs by depth, including candidates that might still need verification. Choose only from `plans`.
+
+Set `max_observations` to cap actual calls to the calculation, including independent verification. Look at `stats.output_reads` and `stats.observation_cache_hits` to see the work done and calls avoided. Search reuses observations only for an identical logical database state during that preview. Apply always checks afresh.
+
+The engine uses measured single-operation effects and SQL dependencies to prioritize candidates. Interactions can defeat those predictions. Only forward execution determines eligibility and effects.
 
 [Integrate an app, interpret evidence and understand the limits](docs/contract.md) · [Scheduler](inverse/examples/schedule.py) · [Basket](inverse/examples/shop.py)
 

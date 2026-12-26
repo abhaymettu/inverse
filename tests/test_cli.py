@@ -31,6 +31,24 @@ class CommandTests(unittest.TestCase):
                 "max_steps": 1,
                 "preserve": ["days_to_arrival"],
             }
+            bounded = run(
+                "preview",
+                data={
+                    "where": [
+                        {"field": "total_cents", "op": "<=", "value": 5500},
+                        {"field": "shipping_cents", "op": "<", "other": "tax_cents"},
+                    ],
+                    "always": [{"field": "total_cents", "op": "<=", "value": 6200}],
+                    "preserve": ["units.lamp", "units.cable", "service", "days_to_arrival"],
+                    "minimize": {"units.clips": 3, "units.fuse": 1, "units.bulb": 2},
+                    "max_steps": 2,
+                    "max_observations": 100,
+                },
+            )
+            self.assertEqual(
+                bounded["frontier"], [{"steps": 1, "cost": 3}, {"steps": 2, "cost": 1}]
+            )
+            self.assertTrue(bounded["exhaustive"])
             r = run("preview", data=request)
             run("apply", "--choose", "guess", data=r, ok=False)
             self.assertEqual(run("observe"), initial)
