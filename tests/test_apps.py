@@ -88,6 +88,26 @@ class AppTests(unittest.TestCase):
         with self.assertRaises(inverse.StalePlan):
             inverse.apply(self.db, shop, other)
 
+    def test_partial_search_can_replay_all_example_alternatives(self):
+        for app, request, cap, costs, replay in (
+            (schedule, schedule_request, 75, [2, 6, 6, 6], 12),
+            (shop, lambda db: shop_request(), 20, [1, 3], 5),
+        ):
+            with self.subTest(app=app):
+                db = sqlite3.connect(":memory:")
+                self.addCleanup(db.close)
+                app.seed(db)
+                options = request(db)
+                limited = inverse.preview(db, app, **options, max_observations=cap)
+                self.assertFalse(limited["exhaustive"])
+                self.assertEqual(limited["stop"], "observations")
+                self.assertEqual(limited["stats"]["replay_reads"], replay)
+                self.assertEqual(limited["stats"]["output_reads"], cap)
+                self.assertEqual([p["cost"] for p in limited["plans"]], costs)
+                full = inverse.preview(db, app, **options)
+                self.assertTrue(full["exhaustive"])
+                self.assertEqual(limited["plans"], full["plans"])
+
     def test_tools_are_bound_and_choice_is_explicit(self):
         shop.seed(self.db)
         host = inverse.Agent(self.db, shop, allow_apply=True, max_steps=2)

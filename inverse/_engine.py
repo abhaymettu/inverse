@@ -21,10 +21,11 @@ from ._data import (
     validate,
 )
 from ._guide import Guide
+from ._selection import select
 
 
 class _ReadLimit(Exception):
-    """Stop searching with enough budget left for the selected replay."""
+    """Stop searching with enough budget left for all selected replays."""
 
 
 def _frontier(hits):
@@ -49,6 +50,12 @@ class Node:
     writes: set
     fees: tuple[int, ...] = ()
     priceable: bool = True
+    group: str | None = None
+
+    @property
+    def reads(self):
+        # Independent replay checks the starting view and every step.
+        return len(self.path) + 1
 
     @cached_property
     def spent(self):
@@ -176,7 +183,9 @@ class _Search:
         self.root_id = sql.State(base).id
         self.views = {self.root_id: baseline}
         self.read_cap = read_cap
-        self.reserve_for = None
+        self._cached_selection = None
+        self.longest_replay = 0
+        self.groups = set()
         self.current_path = ()
         self.stats = {
             "evaluations": 0,
@@ -230,7 +239,7 @@ class _Search:
             return True
         return a.path <= b.path
 
-    def _accept(self, node):
+    def _accept(self, node, effects):
         labels = self.seen.setdefault(node.state, {})
         if any(self._dominates(old, node) for old in labels.values()):
             self.stats["duplicate_states"] += 1
@@ -248,15 +257,28 @@ class _Search:
                 self.obstacles["Total cost exceeds max_cost"] += 1
             else:
                 self.hits[node.state, depth] = node
-                # Reserve the best affordable replay. A longer, cheaper path to
-                # this same state may need more reads than we have left.
-                if (
-                    self.read_cap is not None
-                    and self.stats["search_reads"] + depth + 1 <= self.read_cap
-                    and (self.reserve_for is None or node.rank() < self.reserve_for.rank())
-                ):
-                    self.reserve_for = node
+                node.group = node.state
+                if "distinct_by" in self.spec:
+                    node.group = encode(
+                        pricing.choice(self.spec["distinct_by"], node.view, effects)
+                    )
+                self.groups.add(node.group)
+                self.longest_replay = max(self.longest_replay, node.reads)
+                self._cached_selection = None
         return depth < self.depth
+
+    def _selection(self):
+        # A choice remains optimal as remaining reads decrease until it no
+        # longer fits. Search never spends its reserve. A new hit (including a
+        # replacement for a dominated path) invalidates the cached selection.
+        if self._cached_selection is None:
+            remaining = (
+                None if self.read_cap is None else self.read_cap - self.stats["search_reads"]
+            )
+            self._cached_selection = select(
+                sorted(self.hits.values(), key=Node.rank), self.limit, remaining
+            )
+        return self._cached_selection
 
     def _view(self, db, state):
         # The key covers hidden state and the schema. Equal outputs, equal
@@ -264,9 +286,15 @@ class _Search:
         if state in self.views:
             self.stats["observation_cache_hits"] += 1
             return self.views[state]
-        reserved = 1 + len(self.reserve_for.path) if self.reserve_for is not None else 0
-        if self.read_cap is not None and self.stats["search_reads"] + reserved >= self.read_cap:
-            raise _ReadLimit
+        if self.read_cap is not None:
+            remaining = self.read_cap - self.stats["search_reads"]
+            if remaining <= 0:
+                raise _ReadLimit
+            # No ranking work while even the longest observed replays all fit.
+            if remaining <= self.longest_replay * min(self.limit, len(self.groups)):
+                selected, _ = self._selection()
+                if sum(hit.reads for hit in selected) >= remaining:
+                    raise _ReadLimit
         self.stats["search_reads"] += 1
         view, _ = sql.observe(db, self.app)
         self.views[state] = view
@@ -330,7 +358,7 @@ class _Search:
                 node.fees + (fee,),
                 penalties is not None,
             )
-            if self._accept(child):
+            if self._accept(child, effects):
                 return child, self._actions(db)
         return None
 
@@ -349,7 +377,7 @@ class _Search:
     def _search(self, work):
         root = Node((), (self.root_id,), self.baseline, 0, set())
         # Finish the one-operation probes before fitting continuation priorities.
-        if self._accept(root):
+        if self._accept(root, {}):
             choices = self._actions(self.base)
             pending = []
             for key in choices:
@@ -393,21 +421,15 @@ class _Search:
 
     def _result(self, exhaustive, stop="budget"):
         plans = []
-        returned = set()
-        for hit in sorted(self.hits.values(), key=Node.rank):
-            if len(plans) == self.limit:
-                break
-            group = hit.state
-            if "distinct_by" in self.spec:
-                by = self.spec["distinct_by"]
-                group = encode(pricing.choice(by, hit.view, changed(self.baseline, hit.view)))
-            if group in returned:
-                continue
+        selected, complete = self._selection()
+        if self.read_cap is not None:
+            remaining = self.read_cap - self.stats["search_reads"]
+            if sum(hit.reads for hit in selected) > remaining:
+                raise RuntimeError("Replay selection exceeds the observation budget")
+        if not complete:
+            exhaustive, stop = False, "observations"
+        for hit in selected:
             count = len(hit.path)
-            used = self.stats["search_reads"] + self.stats["replay_reads"]
-            if self.read_cap is not None and used + 1 + count > self.read_cap:
-                exhaustive, stop = False, "observations"
-                continue
             with sql.snapshot(self.base) as db, sql.transaction(db):
                 plan = _replay(db, self.app, self.spec, hit.path, fees=hit.fees)
             if self.spec.get("action_costs") == "app":
@@ -417,7 +439,7 @@ class _Search:
             self.stats["action_executions"] += count
             self.stats["replay_executions"] += count
             self.stats["action_lists"] += count
-            self.stats["replay_reads"] += 1 + count
+            self.stats["replay_reads"] += hit.reads
             if plan["baseline_view"] != digest(self.baseline):
                 raise AdapterError("Inconsistent initial observations. Check adapter determinism.")
             for i, step in enumerate(plan["steps"], start=1):
@@ -427,7 +449,6 @@ class _Search:
                         f"Inconsistent forward replay at step {i}. Check adapter determinism."
                     )
             plans.append(plan)
-            returned.add(group)
         return {
             "status": "found" if plans else ("unreachable" if exhaustive else "unknown"),
             "exhaustive": exhaustive,

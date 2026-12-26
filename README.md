@@ -169,7 +169,15 @@ Apply is disabled by default. When enabled, `host.call("inverse_apply", {"plan_i
 
 `exhaustive` distinguishes complete and partial searches even when alternatives exist. Costs include final observation penalties and any requested operation fees. The `frontier` summarizes observed costs by depth, including candidates that might still need verification. Choose only from `plans`.
 
-Set `max_observations` to cap actual calls to the calculation, including independent verification. Look at `stats.output_reads` and `stats.observation_cache_hits` to see the work done and calls avoided. Search reuses observations only for an identical logical database state during that preview. Apply always checks afresh.
+## Fit alternatives into a read budget
+
+Set `max_observations` to cap calls to the calculation during preview. Search and verification share this budget. Each plan needs a fresh reading of the starting state and one after every operation.
+
+For example, add `max_observations=75` to the first scheduler request. Search uses 63 reads and verification uses 12, three for each of the four assignments. The result has `exhaustive=false` because more actions remained to explore. A cap of 162 lets this example finish the search and verify all four.
+
+Inverse saves room for the cheapest plan it can verify so far. It fits as many additional distinct choices as possible up to `limit`, sometimes taking a shorter, costlier route for a later choice. Reserving reads can leave a cheaper plan undiscovered. Set `limit=1` to spend more of a tight budget looking for one low-cost plan.
+
+Inspect `stats.search_reads`, `stats.replay_reads` and their sum, `stats.output_reads`. Search reuses a reading only for an identical logical database state during that preview. `stats.observation_cache_hits` counts those savings. Apply always checks afresh.
 
 The engine uses measured single-operation effects and SQL dependencies to prioritize candidates. Interactions can defeat those predictions. Only forward execution determines eligibility and effects.
 

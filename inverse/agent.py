@@ -109,7 +109,8 @@ class Agent:
             _tool("inverse_observe", "Read the current named observations.", {}),
             _tool(
                 "inverse_preview",
-                "Find isolated alternatives. Only exhaustive results settle the stated depth.",
+                "Find distinct alternatives. Search and independent replays share max_observations. "
+                "Use limit=1 to prioritize one low-cost plan. Only exhaustive results settle the stated depth.",
                 {
                     "target": {
                         "type": "object",

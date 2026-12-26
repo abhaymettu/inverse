@@ -130,7 +130,7 @@ If fees depend on current state, pass `action_costs="app"` and implement the opt
 
 Rank by total cost and then by number of operations. Return up to `limit` distinct final database states, one path per state. An already satisfied goal admits an empty path. For requests with new pricing or grouping options, break ties lexicographically by the sequence of canonical JSON action strings.
 
-Use `distinct_by` to collapse similar results before spending the verification budget. For each group, the engine tries candidates in rank order. A verified plan includes its group in `choice`. If the best candidate needs more reads than remain, a shorter candidate can still qualify and the result is incomplete.
+Use `distinct_by` to collapse similar results before spending the verification budget. A verified plan includes its group in `choice`. When verification is unrestricted the best-ranked path for each group wins.
 
 | `distinct_by` | One result per |
 | --- | --- |
@@ -147,7 +147,21 @@ Grouping affects selection only. Search still explores different states with ide
 | `max_evaluations` | Attempted search edges, including refusals, unaffordable operations, preservation failures and revisits. Prefix reconstruction and final verification add extra operations. |
 | `max_observations` | Optional positive cap on actual calls to `observe` during preview, including baseline and independent verification. Apply runs separately. |
 
-A verified path of length *d* needs *d* + 1 fresh replay reads on top of search reads. Search reserves room for its best affordable candidate. An expensive discovery can still be skipped if verification no longer fits. A search may attempt one more edge to determine whether its state already has a cached view. If that edge needs a new reading beyond the available budget, search stops. `stop` is `observations` when the read cap prevents completion, `budget` when the edge budget stops search and `exhausted` on completion. Without a verified plan an incomplete result is `unknown`. A verified result can still have `exhaustive=false`.
+### Sharing the observation budget
+
+A verified path of length *d* needs *d* + 1 fresh replay reads on top of search reads. This includes one fresh read even for a zero-step plan. Each returned plan has its own replay from the original snapshot.
+
+Search reserves nothing for hypothetical solutions. As eligible paths arrive, the engine assigns the remaining reads to a set of observed choices in this order.
+
+1. Keep the highest-ranked path that can still be verified. This single path takes priority even if several more expensive paths would fit instead.
+2. Fit the greatest possible number of additional groups up to `limit`.
+3. Among equally large sets with that first path, prefer the best second path, then the best third path, and so on, using the normal cost, length and tie order.
+
+The shortest replay in each remaining group determines how many groups can fit. The engine then scans candidates in rank order, accepting a longer route only if enough reads remain for the other groups. For example, with six reads left, a two-read first choice leaves four. A three-read second choice would crowd out a two-read third choice. If the second group also has a two-read route, all three can be verified. The shorter route can cost more in application terms.
+
+Search uses spare reads to look for improvements. A new hit can change the set, including replacing several choices with a better first path. The rule optimizes over observed candidates at that moment. Holding reads for alternatives may leave a cheaper or shorter path undiscovered. Request `limit=1` to give exploration priority over extra choices. Increasing the budget can change which choices appear.
+
+An edge to a cached state, an unaffordable fee or a refusal can be processed without a new reading. The first edge needing a reserved or unavailable read stops search. The reported `evaluations` count includes that attempt. A cap can also prevent verification of the preferred list even when every edge was searched. Both cases produce `exhaustive=false` and `stop="observations"`. The same applies if a shorter fallback fills the last slot. `stop="budget"` means the edge budget stopped search. `stop="exhausted"` requires completion of search and verification of the preferred list up to `limit`. An incomplete result is `found` if any plan was verified and `unknown` otherwise.
 
 `stats.output_reads` equals `search_reads` (including baseline) plus `replay_reads`. `observation_cache_hits` counts reused readings. `action_executions` includes all attempted actions with `prefix_executions` and `replay_executions` broken out. `action_lists` counts permission enumerations. For version 3 requests, `cost_pruned` counts operations skipped before execution because their fee alone would take accumulated charges over the ceiling. `action_cost_calls` counts calls to the optional adapter lookup during search and verification. The session tool caps search budgets at host-provided values. These budgets impose no direct limits on SQL statements, rows read, memory or elapsed time.
 
