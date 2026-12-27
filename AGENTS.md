@@ -1,4 +1,6 @@
-# Working on Inverse
+<a name="working-on-inverse"></a>
+
+# Working on Carom
 
 From the repository root, with Python 3.11+ and SQLite 3.37+ on a POSIX shell, run
 

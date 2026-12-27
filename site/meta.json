@@ -1,9 +1,9 @@
 {
   "kind": "project",
   "slug": "inverse",
-  "title": "Inverse",
+  "title": "Carom",
   "gist": "You can ask a scheduler when a project will finish. I wanted to give it the date and get back a choice of handoffs that would make it true.",
-  "summary": "Inverse finds changes that give you a requested result and checks each plan by running it through the application.",
+  "summary": "Carom finds changes that give you a requested result and checks each plan by running it through the application.",
   "repo": "https://github.com/abhaymettu/inverse",
   "hero_image": {
     "light": "site/handoffs.svg",
@@ -16,7 +16,7 @@
     "field": "agentic",
     "group": "engineering",
     "eyebrow": "Python · SQLite · MIT",
-    "blurb": "Ask for an earlier finish date and keep the team fixed. Inverse tries the app’s own operations and replays each answer. I tested when it can skip a calculation without losing a choice.",
-    "card": "Inverse found four pairs of handoffs that moved the finish up two weeks."
+    "blurb": "Ask for an earlier finish date and keep the team fixed. Carom tries the app’s own operations and replays each answer. I tested when it can skip a calculation without losing a choice.",
+    "card": "Carom found four pairs of handoffs that moved the finish up two weeks."
   }
 }

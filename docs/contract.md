@@ -2,7 +2,7 @@
 
 ## Integrating a local application
 
-Pass an object or module with these functions. The engine supplies a standard `sqlite3.Connection` for each call. A caller supplies the target separately.
+Pass an object or module with these functions. Carom supplies a standard `sqlite3.Connection` for each call. A caller supplies the target separately.
 
 | Function | Responsibility |
 | --- | --- |

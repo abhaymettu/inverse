@@ -1,8 +1,10 @@
-# Inverse
+<a name="inverse"></a>
+
+# Carom (formerly Inverse)
 
 **Removing a £16 pack of pens raised the bill by £5.** Dropping six pads took a £219 workshop order down to £201. Cutting the pens too left seven small packs, one short of a £21 rebate.
 
-Give Inverse a target and the rules to keep. This Python library tried [Django Oscar’s basket edits](examples/workshop/) on SQLite copies and verified six ways to supply 24 people for £205 or less.
+Give Carom a target and the rules to keep. This Python library tried [Django Oscar’s basket edits](examples/workshop/) on SQLite copies and verified six ways to supply 24 people for £205 or less.
 
 <p>
   <picture>
@@ -13,7 +15,7 @@ Give Inverse a target and the rules to keep. This Python library tried [Django O
 
 The £201 plan takes one edit. The £200 plan starts by **buying more ink**. A £17 pack of 12 ink sets earns an £18 discount. Both keep all 30 workbooks, free delivery and supplies for 24 people at every step.
 
-I applied the £200 plan to the sample store, then tried the £201 plan from the same preview. Inverse left the £200 order intact.
+I applied the £200 plan to the sample store, then tried the £201 plan from the same preview. Carom left the £200 order intact.
 
 > The database changed since preview. No changes applied. Preview again.
 
@@ -21,13 +23,17 @@ I applied the £200 plan to the sample store, then tried the £201 plan from the
 
 If you know the quantities, submit the form once. For a fixed question, a SQL query or a [small search over quantities](examples/workshop/batch.py) can be faster. The custom search priced fewer baskets and ran faster here.
 
-Use Inverse when the question changes. Ask for exactly 30 of each supply, or put a cost on changing a line. You can change the [request](examples/workshop/request.py) without duplicating the store’s discount rules or trying combinations by hand.
+Use Carom when the question changes. Ask for exactly 30 of each supply, or put a cost on changing a line. You can change the [request](examples/workshop/request.py) without duplicating the store’s discount rules or trying combinations by hand.
 
-## How Inverse searches, replays and commits a plan
+<a name="how-inverse-searches-replays-and-commits-a-plan"></a>
+
+## How Carom searches, replays and commits a plan
 
 Your [adapter](docs/contract.md#integrating-a-local-application) supplies three functions. `observe(db)` reads the result, `actions(db)` lists every edit allowed now and `apply(db, action)` performs one.
 
 In the [built-in shop](inverse/examples/shop.py), the basket costs 5,960 cents. Which single edit gets it to 5,500 without changing the three-day delivery time?
+
+The Python module and the command are both still called `inverse`.
 
 ```python
 import sqlite3
@@ -72,9 +78,9 @@ The custom search assumes stock and offers stay fixed. It prices each eligible b
 
 ## Which plans did the search miss?
 
-On the [MiniGrid DoorKey board](examples/doorkey/), the default 1,000 evaluations found a seven-turn win. At 10,000, Inverse also found three ways to win with the key on the floor. [Direct breadth-first search](examples/doorkey/ordinary.py) ran faster here because waiting never helps and it can discard later visits.
+On the [MiniGrid DoorKey board](examples/doorkey/), the default 1,000 evaluations found a seven-turn win. At 10,000, Carom also found three ways to win with the key on the floor. [Direct breadth-first search](examples/doorkey/ordinary.py) ran faster here because waiting never helps and it can discard later visits.
 
-Check [`exhaustive`](docs/guide.md#read-the-result) before ruling out a cheaper plan. If the budget runs out before any plan passes replay, the answer is `unknown`. For 30 people on £204, one evaluation returned `unknown`. After 40, Inverse had exhausted the two-edit search and returned `unreachable`.
+Check [`exhaustive`](docs/guide.md#read-the-result) before ruling out a cheaper plan. If the budget runs out before any plan passes replay, the answer is `unknown`. For 30 people on £204, one evaluation returned `unknown`. After 40, Carom had exhausted the two-edit search and returned `unreachable`.
 
 ## Move a finish date up two weeks
 

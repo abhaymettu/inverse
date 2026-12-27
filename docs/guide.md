@@ -1,6 +1,8 @@
-# Working with Inverse
+<a name="working-with-inverse"></a>
 
-Ask a local application for a different calculated result. Inverse tries permitted operations on private SQLite copies, ranks the alternatives, and shows what each one changed. Choosing a plan runs those same operations in one checked transaction.
+# Working with Carom
+
+Ask a local application for a different calculated result. Carom tries permitted operations on private SQLite copies, ranks the alternatives, and shows what each one changed. Choosing a plan runs those same operations in one checked transaction.
 
 The application provides three forward functions. It can calculate its outputs in Python, SQL, or both. The scheduler and shopping basket below use the same planner.
 
@@ -175,7 +177,7 @@ Set `max_observations` to cap calls to the calculation during preview. Search an
 
 For example, add `max_observations=75` to the first scheduler request. Search uses 63 reads and verification uses 12, three for each of the four assignments. The result has `exhaustive=false` because more actions remained to explore. A cap of 162 lets this example finish the search and verify all four.
 
-Inverse saves room for the cheapest plan it can verify so far. It fits as many additional distinct choices as possible up to `limit`, sometimes taking a shorter, costlier route for a later choice. Reserving reads can leave a cheaper plan undiscovered. Set `limit=1` to spend more of a tight budget looking for one low-cost plan.
+Carom saves room for the cheapest plan it can verify so far. It fits as many additional distinct choices as possible up to `limit`, sometimes taking a shorter, costlier route for a later choice. Reserving reads can leave a cheaper plan undiscovered. Set `limit=1` to spend more of a tight budget looking for one low-cost plan.
 
 When you specify both operation fees and a read cap, guided search first looks for a plan with room for its replay reads. It can then compare open routes using their quoted fees. A less expensive prefix gets a chance before extra alternatives consume the budget. It may still lead to a dead end. `stats.advance_quotes` counts prices checked ahead of execution, and `stats.action_cost_calls` includes every application price lookup. See the [ordering and cost limits](contract.md#looking-for-cheaper-routes-under-a-read-cap).
 
