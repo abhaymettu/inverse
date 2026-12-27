@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=65"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -9,6 +9,13 @@ description = "Find and replay ordinary SQLite application operations for a requ
 requires-python = ">=3.11"
 readme = "README.md"
 dependencies = []
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "Abhay Mettu"}]
+
+[project.urls]
+Source = "https://github.com/abhaymettu/inverse"
+Documentation = "https://github.com/abhaymettu/inverse/blob/main/docs/guide.md"
 
 [project.scripts]
 inverse = "inverse.cli:main"
