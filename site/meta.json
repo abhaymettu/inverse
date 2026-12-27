@@ -1,0 +1,22 @@
+{
+  "kind": "project",
+  "slug": "inverse",
+  "title": "Inverse",
+  "gist": "You can ask a scheduler when a project will finish. I wanted to give it the date and get back a choice of handoffs that would make it true.",
+  "summary": "Inverse finds changes that give you a requested result and checks each plan by running it through the application.",
+  "repo": "https://github.com/abhaymettu/inverse",
+  "hero_image": {
+    "light": "docs/hero.svg",
+    "alt": "The schedule moves from March 5 to February 19 in four ways. Reassigning audit and export costs two points. The other plans each cost six."
+  },
+  "headline_numbers": [
+    {"label": "Invoices for the same six workshop plans", "value": "69 to 51", "command": "cd examples/workshop && python compare.py"}
+  ],
+  "site": {
+    "field": "agentic",
+    "group": "engineering",
+    "eyebrow": "Python · SQLite · MIT",
+    "blurb": "Ask for an earlier finish date and keep the team fixed. Inverse tries the app’s own operations and replays each answer. I tested when it can skip a calculation without losing a choice.",
+    "card": "Inverse found four pairs of handoffs that moved the finish up two weeks."
+  }
+}

@@ -1,7 +1,26 @@
 # Working on Inverse
 
-Keep standard application operations separate from the engine that chooses them. A calculation can be opaque. Never give the engine a hidden inverse, a target-specific action list or expected answers.
+From the repository root, with Python 3.11+ and SQLite 3.37+ on a POSIX shell, run
 
-Use disposable local data and deterministic examples. Do not act on live applications. Show the original state, constraints, plan, effects and evidence of replay. Test interacting actions, stale previews and failed writes. State search bounds and distinguish a useful plan from a proven optimum.
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install .
+python examples/earlier.py
+python -m unittest discover -s tests -v
+```
 
-Keep the package reusable and the examples independently shareable. Keep experiment records outside the package. Use path-specific commits for concurrent work. Public release requires the owner's decision.
+Expect four plans with costs 2, 6, 6, 6 and a verified finish of 2027-02-19. The stored finish stays 2027-03-05. The suite ends in OK. Reinstall after edits to exercise the installed example. The core has no third-party runtime dependencies. The [Oscar](examples/workshop/) and [DoorKey](examples/doorkey/) checks have separate installs. All run on disposable data without accounts.
+
+## Where to work
+
+- Start with the [adapter and transaction contract](docs/contract.md) and [usage guide](docs/guide.md). Public exports are in `inverse/__init__.py`. The CLI and agent tools are in `cli.py` and `agent.py` in that package.
+- `_engine.py` owns search and checked replay. `_store.py` owns snapshots, logical state identity and transaction boundaries. `_guide.py` may reorder work, never certify it. Check pricing, selection and budgets together when touching search.
+- Keep the examples independent of the requested answer. Only the application knows the forward calculation and permitted operations. Keep expected outputs, competing solvers and trial data out of the adapter.
+- Compare new search behavior against ordinary eager observations. Check the first price, ordered choices, work, reads, stops and bounds. Exercise interactions, repeated states, changed permissions, interrupted writes and stale plans. A skipped calculation still charges a read.
+
+## Data and releases
+
+Use trusted in-process adapters. Never point a test at a live database or call outside services during replay. Keep the original unchanged on preview. Applying a plan requires an explicit selection. After a failed apply, preserve intervening edits and preview again. Recreate sample files under fresh names to start over. A committed change needs an independent backup to undo.
+
+The [schedule request](examples/schedule.json) drives the README output and its two illustrations. Recheck both layouts against real plans if it changes. Keep machine paths, databases, preview files and private records out of commits. No publishing credentials are needed for local work. Pushing or publishing requires separate authorization from the repository owner.
