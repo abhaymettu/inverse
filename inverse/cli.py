@@ -51,11 +51,11 @@ def main(apps=None):
         ("preview", "read a request object from stdin and print checked alternatives"),
         ("apply", "read trusted preview JSON from stdin and commit the selected plan"),
     ):
+        choices = sorted(k for k, v in apps.items() if command != "init" or hasattr(v, "seed"))
+        if command == "init" and not choices:
+            continue
         sub = commands.add_parser(command, help=help_text)
-        sub.add_argument(
-            "app",
-            choices=sorted(k for k, v in apps.items() if command != "init" or hasattr(v, "seed")),
-        )
+        sub.add_argument("app", choices=choices)
         sub.add_argument("database", type=Path)
         if command == "apply":
             sub.add_argument("--choose", required=True, metavar="PLAN_ID")

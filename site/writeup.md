@@ -4,7 +4,7 @@ The finish date is the one field I want to edit and the one field the scheduler 
 
 I built Inverse to let someone ask for a change to a calculated result. The developer gives it the operations the app already allows and a way to read the result. The person asking gets back several ways to do it, what each one costs and what else would change.
 
-In the [schedule example](examples/earlier.py), the forecast says March 5. I asked for February 19 with the same people, estimates, days off and other commitments. Four pairs of handoffs worked. Three involved handing off the first task, which I’d priced at five points. Moving the audit and the export instead cost two points in total.
+In the [schedule example](../examples/earlier.py), the forecast says March 5. I asked for February 19 with the same people, estimates, days off and other commitments. Four pairs of handoffs worked. Three involved handing off the first task, which I’d priced at five points. Moving the audit and the export instead cost two points in total.
 
 ## The first move can look wrong
 
@@ -28,16 +28,16 @@ Both versions returned the same six plans, in the same order. Both spent 16 invo
 
 ## What I’d use instead for this store
 
-A [short search written just for this basket](examples/workshop/batch.py) needed 25 invoices and ran faster. It knows the stock and offers stay fixed. It can keep a list of quantities it has already priced and leave the workbooks out of the search altogether. It doesn’t submit the edits through the forms or replay the answers. If you know the quantities, one ordinary Oscar form submission will do.
+A [short search written just for this basket](../examples/workshop/batch.py) needed 25 invoices and ran faster. It knows the stock and offers stay fixed. It can keep a list of quantities it has already priced and leave the workbooks out of the search altogether. It doesn’t submit the edits through the forms or replay the answers. If you know the quantities, one ordinary Oscar form submission will do.
 
-I tried five requests on that same store. The direct search and Inverse agreed on the delivered totals, coverage and best handling scores for all 14 choices. I checked the quantities and receipts through Oscar’s normal formset. The [comparison](examples/workshop/README.md) includes a request with no solution within two edits.
+I tried five requests on that same store. The direct search and Inverse agreed on the delivered totals, coverage and best handling scores for all 14 choices. I checked the quantities and receipts through Oscar’s normal formset. The [comparison](../examples/workshop/README.md) includes a request with no solution within two edits.
 
 What carries over to another app is the part that takes a request, tries operations on copies and checks each proposed sequence by running it again. When you pick one, Inverse takes a write lock and checks that the original still matches. If the next operation has different effects, the transaction rolls back.
 
 ## Where it stops
 
-I tried the same planner on a [MiniGrid room](examples/doorkey/README.md). A key on the floor, a key in your hand and a key you’ve dropped somewhere else make the same button do different things. The adapter had to save the whole board, what the player held and how many turns had passed. It sees more than a player does.
+I tried the same planner on a [MiniGrid room](../examples/doorkey/README.md). A key on the floor, a key in your hand and a key you’ve dropped somewhere else make the same button do different things. The adapter had to save the whole board, what the player held and how many turns had passed. It sees more than a player does.
 
 With the default 1,000 evaluations, Inverse found the seven-turn win and missed three ways to win with the key on the floor. At 10,000 it matched all four choices from a faster direct search. A verified plan tells you that route works. It takes a separate check to know whether you’ve seen the best one.
 
-[Try the scheduler](README.md) with Python and SQLite. The [adapter contract](docs/contract.md) assumes a deterministic application whose effects stay in one local database. Rolling back a transaction can’t unsend an email.
+[Try the scheduler](../README.md) with Python and SQLite. The [adapter contract](../docs/contract.md) assumes a deterministic application whose effects stay in one local database. Rolling back a transaction can’t unsend an email.

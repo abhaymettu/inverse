@@ -7,6 +7,21 @@ from pathlib import Path
 
 
 class CommandTests(unittest.TestCase):
+    def test_custom_cli_only_offers_init_for_seedable_apps(self):
+        def help_for(apps, *commands):
+            code = f"from inverse import cli; cli.main({apps})"
+            return subprocess.check_output(
+                [sys.executable, "-c", code, *commands, "--help"], text=True
+            )
+
+        custom = "{'stock': object()}"
+        self.assertNotIn("init", help_for(custom))
+        self.assertIn("stock", help_for(custom, "preview"))
+        mixed = "{'stock': object(), 'shop': cli.shop}"
+        self.assertIn("shop", help_for(mixed, "init"))
+        self.assertNotIn("stock", help_for(mixed, "init"))
+        self.assertIn("stock", help_for(mixed, "observe"))
+
     def test_disposable_cli(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "shop #1?.db"
