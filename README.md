@@ -1,67 +1,95 @@
 # Inverse
 
-**Ask for a different calculated result and see which edits get you there.**
+**Removing a £16 pack of pens raised the bill by £5.** Dropping six pads took a £219 workshop order down to £201. Cutting the pens too left seven small packs, one short of a £21 rebate.
 
-Inverse is a Python library for SQLite apps. It tries your app’s own operations on copies, ranks the alternatives and replays each plan before showing it to you.
-
-[Try it](#try-it) · [Guide](docs/guide.md) · [Adapters](docs/contract.md) · [MIT](LICENSE)
+Give Inverse a target and the rules to keep. This Python library tried [Django Oscar’s basket edits](examples/workshop/) on SQLite copies and verified six ways to supply 24 people for £205 or less.
 
 <p>
   <picture>
     <source media="(max-width: 767px)" srcset="docs/hero-small.svg">
-    <img src="docs/hero.svg" alt="Four ways to finish on February 19 instead of March 5, 2027. Giving audit to Bo and export to Dia costs 2 points. Each 6-point plan gives ingest to Dia and moves audit to Bo, transform to Bo or transform to Chen. All keep the team, estimates, leave and other commitments fixed.">
+    <img src="docs/hero.svg" alt="Workshop for 24, £205 limit. The £219 order starts with £240 of goods and a £21 discount. Dropping six pads and six pens loses the discount and costs £206. Two verified alternatives are dropping six pads for £201 or adding twelve ink sets then dropping six pads for £200.">
   </picture>
 </p>
 
-The scheduler knows how to forecast a finish date. It has no rule for moving one up two weeks. Inverse found four ways to do it in two handoffs.
+The £201 plan takes one edit. The £200 plan starts by **buying more ink**. A £17 pack earns an £18 discount. Both keep all 30 workbooks, free delivery and supplies for 24 people at every step.
 
-## How it works
+I applied the £200 plan to the sample store, then tried the £201 plan from the same preview. Inverse left the £200 order intact.
 
-**Tell it what has to stay true.** Keep the same team, estimates, time off and other bookings after every move. Ask for February 19 at the end.
+> The database changed since preview. No changes applied. Preview again.
 
-**Price the disruption.** Handing off ingest costs five points. Every other handoff costs one. The two-point plan leaves ingest alone.
+## When would you write your own solver?
 
-**Inspect the replay.** Each plan lists the operations, changed fields and affected tables at every step. A preview leaves the original database alone.
+If you know the quantities, submit the form once. For a fixed question, a SQL query or a [small search over quantities](examples/workshop/batch.py) can be faster. The custom search priced fewer baskets and ran faster here.
 
-## Try it
+Use Inverse when the question changes. Ask for exactly 30 of each supply, or put a cost on changing a line. You can change the [request](examples/workshop/request.py) without duplicating the store’s discount rules or trying combinations by hand.
 
-Use Python 3.11+ with SQLite 3.37+ in a fresh virtual environment. From the repository root, install the library and run the in-memory scheduler. The core uses only the standard library.
+## Which edits can you rule out early?
+
+The extra ink leaves the order at £218. That’s fine because the £205 ceiling applies at the end. An edit that leaves only 18 pads breaks the headcount rule immediately, even if the next edit would fix it.
+
+That distinction lets the [Oscar adapter](examples/workshop/adapter.py) count supplies before it calculates an invoice. On the £205 request, all three searches agreed on the same six combinations of price and supply counts within two edits.
+
+| Search | Invoices |
+| --- | ---: |
+| Price every read | 69 |
+| Count supplies first | 51 |
+| Custom search | 25 |
+
+[Counting first](docs/contract.md#deferring-an-expensive-calculation) skipped 18 invoices and kept all 16 replay invoices. It also hid a second reason one basket failed. That basket would have lost free delivery.
+
+The custom search assumes stock and offers stay fixed. It prices each eligible basket once and skips the forms and separate replay. The [comparison](examples/workshop/compare.py) checks the answers through Oscar’s formset outside those counts.
+
+## What if the basket changes after preview?
+
+Your [adapter](docs/contract.md#integrating-a-local-application) supplies three functions. `observe(db)` reads the result, `actions(db)` lists every edit allowed now and `apply(db, action)` performs one. Pass the goal separately, as in [`inverse.preview(db, adapter, **params)`](examples/workshop/workshop.py).
+
+[Storage](inverse/_store.py) takes an in-memory SQLite backup and runs trials in transactions on a working copy. It caches private checkpoints by schema and row contents. Two orders with the same total can have different stock reservations.
+
+The [guide](inverse/_guide.py) uses measured effects and overlapping SQL reads and writes to rank edits. The [search engine](inverse/_engine.py) returns a plan only after replay on a fresh copy reproduces the state and effects of every step.
+
+To commit one plan, `inverse.apply` takes a write lock with `BEGIN IMMEDIATE` before checking the starting state. It checks permissions, costs and effects again as it goes. A [mismatch rolls back the whole transaction](tests/test_engine.py). A successful commit has no built-in undo.
+
+### Which plans did the search miss?
+
+On the [MiniGrid DoorKey board](examples/doorkey/), the default 1,000 evaluations found a seven-turn win. At 10,000, Inverse also found three ways to win with the key on the floor. [Direct breadth-first search](examples/doorkey/ordinary.py) ran faster here because waiting never helps and it can discard later visits.
+
+Check [`exhaustive`](docs/guide.md#read-the-result) before ruling out a cheaper plan. If the budget runs out before any plan passes replay, the answer is `unknown`. For 30 people on £204, one evaluation returned `unknown`. After 40, Inverse had exhausted the two-edit search and returned `unreachable`.
+
+## Move a finish date up two weeks
+
+From the checkout with Python 3.11+ and SQLite 3.37+, run the in-memory scheduler. No installation required.
 
 ```sh
-python -m pip install .
-python examples/earlier.py
+python3 -m examples.earlier
 ```
 
+You’ll see four pairs of handoffs costing 2, 6, 6 and 6 points, then these two lines.
+
 ```text
-2  audit → Bo, export → Dia
-6  audit → Bo, ingest → Dia
-6  ingest → Dia, transform → Bo
-6  ingest → Dia, transform → Chen
 Verified finish 2027-02-19
 Stored finish   2027-03-05
 ```
 
-Change the date or penalties in [schedule.json](examples/schedule.json) and run it again. Check `exhaustive` before ruling out cheaper plans. A search that runs out of budget with no verified choice returns `unknown`.
+Giving audit to Bo and export to Dia avoids the five-point cost of moving ingest. Change the [date or penalties](examples/schedule.json) and try again.
 
-## Use it in your app
+<details>
+<summary>Installation, tests and comparisons</summary>
 
-Supply three functions to [read the result, list permitted operations and run one](docs/contract.md). Keep them deterministic and confine all effects to the supplied SQLite connection.
+From the repo root in a fresh virtual environment, run
 
-```python
-goal = {"available_units": 40}
-report = inverse.preview(
-    db, app, target=goal,
-    preserve=["case_size"],
-    max_steps=2,
-)
+```sh
+python -m pip install .
+python examples/earlier.py
+python -m unittest discover \
+  -s tests -v
 ```
 
-[Run the stock example](docs/contract.md#integrating-a-local-application) or [give an agent preview tools](docs/guide.md#give-an-agent-tools). Only an explicit `inverse.apply` commits a plan. It checks the starting state and replays under a write lock. A mismatch rolls back the transaction. There’s no undo after a successful commit.
+Expect the same plans and a suite ending in `OK`. See [AGENTS.md](AGENTS.md) for setup. [Django Oscar](examples/workshop/) and [MiniGrid](examples/doorkey/) have separate Python 3.12 installs. Run `python compare.py` in each example directory.
 
-## Two other apps
+</details>
 
-In [**Django Oscar**](examples/workshop/), Inverse found six ways to bring a £219 order down to £205 or less. Each differs in delivered price or quantities of supplies.
+## What can run on a copy?
 
-Counting supplies before pricing cut the preview from 69 invoices to 51, including 16 for replay. A custom search needed 25. Skipping an invoice can hide a second reason a basket failed.
+Use trusted, deterministic Python code in one process with one small SQLite database. Keep all effects on the supplied connection. A rollback can’t unsend an email.
 
-In [**MiniGrid DoorKey**](examples/doorkey/), the shortest win took seven turns. The default search budget found that win but missed three ways to finish with the key on the floor. A direct search was faster on this board.
+[Adapter contract](docs/contract.md) · [Usage guide](docs/guide.md) · [MIT license](LICENSE)

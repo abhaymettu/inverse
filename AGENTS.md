@@ -23,4 +23,13 @@ Expect four plans with costs 2, 6, 6, 6 and a verified finish of 2027-02-19. The
 
 Use trusted in-process adapters. Never point a test at a live database or call outside services during replay. Keep the original unchanged on preview. Applying a plan requires an explicit selection. After a failed apply, preserve intervening edits and preview again. Recreate sample files under fresh names to start over. A committed change needs an independent backup to undo.
 
-The [schedule request](examples/schedule.json) drives the README output and its two illustrations. Recheck both layouts against real plans if it changes. Keep machine paths, databases, preview files and private records out of commits. No publishing credentials are needed for local work. Pushing or publishing requires separate authorization from the repository owner.
+The [schedule request](examples/schedule.json) drives the README command output. Check both receipt illustrations against [Oscar](examples/workshop/) options 1 and 4 for 24 people and £205. For the £206 miss, run these commands in the workshop directory after setup, using a fresh sample. The second command changes only that sample.
+
+```sh
+python workshop.py init miss.sqlite
+python workshop.py manual miss.sqlite PAD-6=2 PEN-6=2
+```
+
+Expect no offers and free delivery.
+
+Keep machine paths, databases, preview files and private records out of commits. No publishing credentials are needed for local work. Pushing or publishing requires separate authorization from the repository owner.
