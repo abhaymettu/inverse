@@ -75,7 +75,8 @@ def display(report):
         f"Current {money(base['total'])}  |  {base['GUIDE']} workbooks  |  shipping {money(base['shipping'])}"
     )
     print(
-        f"{report['status']}  |  {report['stop']}  |  {stats['evaluations']} evaluations  |  {invoices} invoices including replay"
+        f"{report['status']}  |  {report['stop']}  |  "
+        f"evaluations {stats['evaluations']}  |  invoices including replay {invoices}"
     )
     if report["plans"]:
         print(
