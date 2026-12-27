@@ -53,6 +53,26 @@ The integrator chooses the vocabulary, finite domains, exposed effects and real 
 - Keep observation and action enumeration read-only. Use only DML and reads through the supplied connection for operations. Avoid transaction control, connection settings, persistent cursors, temporary or attached databases, virtual tables, external services, connection-local state, custom functions, and side effects outside SQLite.
 - Isolation protects transactional database changes. An in-process adapter can still do arbitrary work. The SQL authorizer catches ordinary mistakes such as a commit, schema alteration or write from an observer. It is not a security sandbox. Give the engine a connection without a custom authorizer. Use disposable local data.
 
+## Deferring an expensive calculation
+
+An adapter can return `inverse.staged(first, finish)` from `observe`. For example, count packs now and calculate the invoice only if needed. See the [complete Oscar adapter](../examples/workshop/adapter.py).
+
+```python
+def observe(db):
+    counts = read_pack_counts(db)
+
+    def finish():
+        return {"total": invoice_in_pence(db)}
+
+    return inverse.staged(counts, finish)
+```
+
+Both parts must produce disjoint dictionaries. Together they must give the same stable view as an ordinary observation. The engine can call `finish()` once, synchronously, under the same read-only guard. It must work on every supported state, including rejected ones. Keep checks that must run on every read in the first part.
+
+Only a broken `preserve` field or an `always` clause with **all** operands present can stop a read early. A final target, temporary cost or partial sum cannot. The starting view, guided search's initial learning phase, fresh verification and explicit application always use full views. If most failures happen during learning, deferring work may save nothing.
+
+An early stop still costs one observation and its full work charge. `stats.get("staged_skips", 0)` counts omitted calls to `finish`. The search can reuse the rejection for an identical logical state. `obstacles` counts only failures it measured. For example, an order rejected for too few pens may also lose free shipping, but the engine can skip the shipping calculation. Return an ordinary dictionary when you need all of those diagnostics.
+
 ## Request and ranking
 
 ```python

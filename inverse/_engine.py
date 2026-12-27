@@ -9,7 +9,7 @@ from heapq import heappop, heappush
 
 from . import _pricing as pricing
 from . import _store as sql
-from ._conditions import goal, request, violations
+from ._conditions import fields, goal, holds, request, violations
 from ._data import (
     AdapterError,
     InvalidPlan,
@@ -198,6 +198,9 @@ class _Search:
         self.guide = Guide(baseline, spec, reads)
         self.root_id = sql.State(base).id
         self.views = {self.root_id: baseline}
+        # Guided root samples (including failed ones) affect later rankings.
+        # A lookahead may reach their states before all samples have run.
+        self.learning = strategy == "guided"
         self.read_cap = read_cap
         self.meter = meter
         self.advance_cap = advance_cap
@@ -328,6 +331,19 @@ class _Search:
             return self._by_reads()
         return selected
 
+    def _early_failures(self, first):
+        # A missing operand might arrive in the next stage. Neither a final
+        # target nor a soft penalty can rule out a repair in a later step.
+        reasons = [
+            f"always[{i}] failed"
+            for i, clause in enumerate(self.spec.get("always", ()))
+            if fields(clause) <= first.keys() and not holds(first, clause)
+        ]
+        for name, expected in self.fixed.items():
+            if name in first and not matches(first, {name: expected}):
+                reasons.append(f"Would change {name}")
+        return tuple(reasons)
+
     def _view(self, db, state):
         # The key covers hidden state and the schema. Equal outputs, equal
         # actions or a different ordering of steps establish no equivalence.
@@ -346,7 +362,10 @@ class _Search:
                 raise _ReadLimit
         self.meter.charge("observe", self._selection)
         self.stats["search_reads"] += 1
-        view, _ = sql.observe(db, self.app)
+        reject = None if self.learning else self._early_failures
+        view, _ = sql.observe(db, self.app, reject=reject)
+        if isinstance(view, sql.Skipped):
+            self.stats["staged_skips"] = self.stats.get("staged_skips", 0) + 1
         self.views[state] = view
         return view
 
@@ -412,6 +431,10 @@ class _Search:
                 return None
             state = sql.State(db).id
             view = self._view(db, state)
+            if isinstance(view, sql.Skipped):
+                self.stats["preservation_failures"] += 1
+                self.obstacles.update(view.reasons)
+                return None
             effects = changed(self.baseline, view)
             failed = violations(view, self.spec)
             violated = bool(failed) or not matches(view, self.fixed)
@@ -554,6 +577,7 @@ class _Search:
                 child = self._try(work, root, choices.popleft())
                 if child:
                     pending.append(child)
+            self.learning = False
             pending = [(n, keys) for n, keys in pending if self._active(n)]
             if self.stats["evaluations"] == self.budget and any(keys for _, keys in pending):
                 return self._result(False)

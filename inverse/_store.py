@@ -2,6 +2,7 @@
 
 import json
 import sqlite3 as sql
+from collections.abc import Callable
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from hashlib import sha256
@@ -86,13 +87,43 @@ def access(db, *, writable=False):
         db.set_authorizer(None)
 
 
-def observe(db, app):
+@dataclass(frozen=True)
+class _Staged:
+    first: dict
+    finish: Callable[[], dict]
+
+
+def staged(first, finish):
+    """Expose cheap fields now and compute the rest on demand in this same read."""
+    if not callable(finish):
+        raise AdapterError("staged requires a callable to finish the observation")
+    return _Staged(first, finish)
+
+
+@dataclass(frozen=True)
+class Skipped:
+    reasons: tuple[str, ...]
+
+
+def _fields(value):
+    validate(value)
+    if type(value) is not dict:
+        raise AdapterError("Observation fields must be a JSON object")
+    return json.loads(encode(value))
+
+
+def observe(db, app, *, reject=None):
     with access(db) as trace:
         view = app.observe(db)
-        validate(view)
-        if type(view) is not dict:
-            raise AdapterError("observe(db) must return an object")
-        return json.loads(encode(view)), trace.reads
+        if not isinstance(view, _Staged):
+            return _fields(view), trace.reads
+        first = _fields(view.first)
+        if reject is not None and (reasons := reject(first)):
+            return Skipped(reasons), trace.reads
+        rest = _fields(view.finish())
+        if first.keys() & rest.keys():
+            raise AdapterError("Observation stages must return disjoint fields")
+        return first | rest, trace.reads
 
 
 def actions(db, app):
