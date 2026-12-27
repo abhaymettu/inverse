@@ -6,7 +6,7 @@
   "summary": "Inverse finds changes that give you a requested result and checks each plan by running it through the application.",
   "repo": "https://github.com/abhaymettu/inverse",
   "hero_image": {
-    "light": "docs/hero.svg",
+    "light": "site/handoffs.svg",
     "alt": "The schedule moves from March 5 to February 19 in four ways. Reassigning audit and export costs two points. The other plans each cost six."
   },
   "headline_numbers": [

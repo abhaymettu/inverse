@@ -48,9 +48,9 @@ Change the date or penalties in [schedule.json](examples/schedule.json) and run 
 Supply three functions to [read the result, list permitted operations and run one](docs/contract.md). Keep them deterministic and confine all effects to the supplied SQLite connection.
 
 ```python
+goal = {"available_units": 40}
 report = inverse.preview(
-    db, app,
-    target={"available_units": 40},
+    db, app, target=goal,
     preserve=["case_size"],
     max_steps=2,
 )
