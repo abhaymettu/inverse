@@ -6,6 +6,7 @@ from . import _store as sql
 from ._conditions import OPS
 from ._data import InvalidPlan, encode, validate
 from ._engine import apply, preview
+from ._work import check_advance_limit, rates
 
 
 def _tool(name, description, properties, required=()):
@@ -87,6 +88,9 @@ class Agent:
         max_steps=3,
         max_evaluations=1000,
         max_observations=None,
+        max_work=None,
+        max_advance_quotes=None,
+        work_costs=None,
         limit=3,
     ):
         self.db, self.app = db, app
@@ -102,6 +106,10 @@ class Agent:
         ):
             raise ValueError("max_observations must be a positive integer or None")
         self.bounds["max_observations"] = max_observations
+        check_advance_limit(max_advance_quotes)
+        self.bounds["max_advance_quotes"] = max_advance_quotes
+        self.work_costs = rates(max_work, work_costs)
+        self.bounds["max_work"] = max_work
 
     def tools(self):
         """Return provider-neutral function definitions with JSON Schema parameters."""
@@ -109,7 +117,9 @@ class Agent:
             _tool("inverse_observe", "Read the current named observations.", {}),
             _tool(
                 "inverse_preview",
-                "Find distinct alternatives. Search and independent replays share max_observations. "
+                "Find distinct alternatives. Search and fresh replays share max_observations and max_work. "
+                "Set max_advance_quotes=0 to price only attempted operations. "
+                f"Work units per callback are {self.work_costs}. "
                 "Use limit=1 to prioritize one low-cost plan. Only exhaustive results settle the stated depth.",
                 {
                     "target": {
@@ -157,7 +167,9 @@ class Agent:
                     **{
                         k: {
                             "type": "integer",
-                            "minimum": int(k in ("limit", "max_observations")),
+                            "minimum": self.work_costs["observe"]
+                            if k == "max_work"
+                            else int(k in ("limit", "max_observations")),
                             **({"maximum": v} if v is not None else {}),
                         }
                         for k, v in self.bounds.items()
@@ -208,7 +220,9 @@ class Agent:
                     continue
                 if type(requested) is not int or (maximum is not None and requested > maximum):
                     raise ValueError(f"Invalid {key} for session bounds")
-            result = preview(self.db, self.app, **(self.bounds | arguments))
+            result = preview(
+                self.db, self.app, work_costs=self.work_costs, **(self.bounds | arguments)
+            )
             self._pending = {p["id"]: encode(p) for p in result["plans"]}
             return result
         if name == "inverse_apply" and self.allow_apply:

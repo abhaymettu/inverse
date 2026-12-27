@@ -78,7 +78,7 @@ inverse preview shop basket.sqlite < examples/shop.json
 
 The original total is **$59.60**. Adding a pack of clips or two fuses brings it down to **$55.00** by unlocking free shipping. The first fuse alone raises the total to $61.80. The request prices a change to the fuse line below a change to the clips line, so two additions win. Both preserve the original lamp and cable quantities, shipping service and arrival time. The replay also reports the stock and ledger changes made by a SQL trigger.
 
-## Price the work and compare alternatives
+## Price the plan and compare alternatives
 
 The cheapest plan depends on what the extra work costs. Suppose each addition adds three handling points. Keep the same penalties for changing basket lines and set a ceiling of seven points.
 
@@ -177,9 +177,37 @@ For example, add `max_observations=75` to the first scheduler request. Search us
 
 Inverse saves room for the cheapest plan it can verify so far. It fits as many additional distinct choices as possible up to `limit`, sometimes taking a shorter, costlier route for a later choice. Reserving reads can leave a cheaper plan undiscovered. Set `limit=1` to spend more of a tight budget looking for one low-cost plan.
 
-When you specify both operation fees and a read cap, guided search first secures a plan it can afford to replay. It can then compare open routes using their quoted fees. A less expensive prefix gets a chance before extra alternatives consume the budget. It may still lead to a dead end. `stats.advance_quotes` counts prices checked ahead of execution, and `stats.action_cost_calls` includes every application price lookup. See the [ordering and cost limits](docs/contract.md#looking-for-cheaper-routes-under-a-read-cap).
+When you specify both operation fees and a read cap, guided search first looks for a plan with room for its replay reads. It can then compare open routes using their quoted fees. A less expensive prefix gets a chance before extra alternatives consume the budget. It may still lead to a dead end. `stats.advance_quotes` counts prices checked ahead of execution, and `stats.action_cost_calls` includes every application price lookup. See the [ordering and cost limits](docs/contract.md#looking-for-cheaper-routes-under-a-read-cap).
 
 Inspect `stats.search_reads`, `stats.replay_reads` and their sum, `stats.output_reads`. Search reuses a reading only for an identical logical database state during that preview. `stats.observation_cache_hits` counts those savings. Apply always checks afresh.
+
+## Budget all calls to the application
+
+Use `max_cost` to limit what a plan changes or spends. Use `max_work` to limit the cost of **finding and verifying** plans. Each call to `observe`, `actions`, `apply` or an app's optional `action_cost` costs one work unit by default. Set higher weights for slow callbacks.
+
+```python
+import sqlite3
+import inverse
+from inverse.examples import shop
+
+db = sqlite3.connect(":memory:")
+shop.seed(db)
+result = inverse.preview(
+    db, shop, target={"total_cents": 5500},
+    preserve=["units.lamp", "units.cable", "service", "days_to_arrival"],
+    max_steps=2, max_work=200, work_costs={"apply": 5},
+)
+stats = result["stats"]
+assert stats["search_work"] + stats["replay_work"] == stats["work"] <= 200
+assert result["plans"]
+db.close()
+```
+
+Here verification of a two-step plan costs 15 work units. It takes three readings, two permission lists and two operations. Adding `action_costs="app"` on an adapter with a price lookup adds two fresh quotes. Even unused advance quotes, rejected operations and reconstruction of earlier steps count against the preview budget. A separate explicit apply always runs afresh.
+
+If a price lookup is expensive, try `max_advance_quotes=0`. This keeps the guided search and prices each attempted action on demand. It can leave room to test more choices, or miss a cheaper one that advance pricing would have prioritized. All verification prices are still checked.
+
+Pass `max_work` and `work_costs` to `Agent` to set host limits. The agent can request a smaller budget. A work limit can leave a search incomplete even when there are spare reads. See [how the budgets interact](docs/contract.md#sharing-a-work-budget).
 
 The engine uses measured single-operation effects and SQL dependencies to prioritize candidates. Interactions can defeat those predictions. Only forward execution determines eligibility and effects.
 

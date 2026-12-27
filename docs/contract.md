@@ -58,7 +58,8 @@ The integrator chooses the vocabulary, finite domains, exposed effects and real 
 ```python
 preview(db, app, *, target=None, where=(), always=(), preserve=(), minimize=None,
         action_costs=None, max_cost=None, distinct_by=None,
-        max_steps=3, max_evaluations=1000, max_observations=None, limit=3,
+        max_steps=3, max_evaluations=1000, max_observations=None,
+        max_work=None, max_advance_quotes=None, work_costs=None, limit=3,
         strategy="guided")
 ```
 
@@ -124,7 +125,7 @@ An explicit map leaves unlisted names unpriced. `minimize={}` counts only operat
 
 Every matching rule adds its fee on every use. Each named top-level action key must match its JSON value exactly. The empty match covers all operations. Here assigning the audit task costs four points, all other operations cost one. Fees remain charged even if a later action undoes the change.
 
-If fees depend on current state, pass `action_costs="app"` and implement the optional `app.action_cost(db, action)`. It must return a nonnegative integer from the **pre-operation** state for any enumerated action, even one the application might refuse. Use a deterministic, read-only lookup on the supplied connection. Keep price inputs in ordinary tables. Keep the lookup independent of `observe`. It runs on each attempted search edge and again on every verified and applied step. A changed quote invalidates a plan even if a later decrease would restore the same total. The adapter must still enforce any real spending or permission rules itself.
+If fees depend on current state, pass `action_costs="app"` and implement the optional `app.action_cost(db, action)`. It must return a nonnegative integer from the **pre-operation** state for any enumerated action, even one the application might refuse. Use a deterministic, read-only lookup on the supplied connection. Keep price inputs in ordinary tables. Keep the lookup independent of `observe`. During search the first quote for an operation in a particular logical state can serve every route to that state. Each step of verification and explicit apply obtains a fresh quote. A changed quote invalidates a plan even if a later decrease would restore the same total. The adapter must still enforce any real spending or permission rules itself.
 
 ### Choices and limits
 
@@ -146,6 +147,8 @@ Grouping affects selection only. Search still explores different states with ide
 | `max_steps` | Operations per plan. Zero checks only the initial state. |
 | `max_evaluations` | Attempted search edges, including refusals, unaffordable operations, preservation failures and revisits. Prefix reconstruction and final verification add extra operations. |
 | `max_observations` | Optional positive cap on actual calls to `observe` during preview, including baseline and independent verification. Apply runs separately. |
+| `max_advance_quotes` | Optional nonnegative ceiling on prices checked ahead of execution. Zero disables the extra comparison. |
+| `max_work` | Optional integer ceiling on weighted adapter calls in one preview. Must cover at least the baseline reading. |
 
 ### Sharing the observation budget
 
@@ -161,23 +164,42 @@ The shortest replay in each remaining group determines how many groups can fit. 
 
 Search uses spare reads to look for improvements. A new hit can change the set, including replacing several choices with a better first path. The rule optimizes over observed candidates at that moment. Holding reads for alternatives may leave a cheaper or shorter path undiscovered. Request `limit=1` to give exploration priority over extra choices. Increasing the budget can change which choices appear.
 
-An edge to a cached state, an unaffordable fee or a refusal can be processed without a new reading. An edge needing a reserved or unavailable read stops ordinary search. During the price comparison below, already quoted edges can still reach a cached state for less. The reported `evaluations` count includes each attempted edge, including any blocked by the read cap. Even one blocked edge prevents a claim of exhaustion. A cap can also prevent verification of the preferred list even when every edge was searched. Both cases produce `exhaustive=false` and `stop="observations"`. The same applies if a shorter fallback fills the last slot. `stop="budget"` means the edge budget stopped search. `stop="exhausted"` requires completion of search and verification of the preferred list up to `limit`. An incomplete result is `found` if any plan was verified and `unknown` otherwise.
+An edge to a cached state, an unaffordable fee or a refusal can be processed without a new reading. An edge needing a reserved or unavailable read stops ordinary search. During the price comparison below, already quoted edges can still reach a cached state for less. The reported `evaluations` count includes each attempted edge, including any blocked by the read cap. Even one blocked edge prevents a claim of exhaustion. A cap can also prevent verification of the preferred list even when every edge was searched. With only a read cap, both cases produce `exhaustive=false` and `stop="observations"`. The same applies if a shorter fallback fills the last slot. `stop="budget"` means the edge budget stopped search. `stop="exhausted"` requires completion of search and verification of the preferred list up to `limit`. An incomplete result is `found` if any plan was verified and `unknown` otherwise.
 
 `stats.output_reads` equals `search_reads` (including baseline) plus `replay_reads`. `observation_cache_hits` counts reused readings. `action_executions` includes all attempted actions with `prefix_executions` and `replay_executions` broken out. `action_lists` counts permission enumerations. For version 3 requests, `cost_pruned` counts operations skipped before execution because their fee alone would take accumulated charges over the ceiling. `action_cost_calls` counts every call to the optional adapter lookup during search and verification, including unused advance quotes. The session tool caps search budgets at host-provided values. These budgets impose no direct limits on SQL statements, rows read, memory or elapsed time.
 
+### Sharing a work budget
+
+`work_costs` maps callback names to positive integer units. Omitted rates are one. The budget is optional and separate from the price of a plan. The host can fix both rates and a maximum in `Agent(db, app, max_work=..., work_costs=...)`. A tool caller can lower the ceiling. Only the host sets rates.
+
+| Callback | Charged for |
+| --- | --- |
+| `observe` | The initial view, each uncached search reading and every fresh verification reading |
+| `actions` | Each enumeration of permissions regardless of the number of operations yielded |
+| `apply` | Each attempted operation, including refusals, interrupted branches, prefix reconstruction and replay |
+| `action_cost` | Each actual app quote, including speculative lookups and verification. Rule lists use no app calls. |
+
+A plan of length *d* needs one initial reading and *d* complete verification steps. Each step takes one reading, one permission list, one operation and, with `action_costs="app"`, one price lookup. For example, at rates `{"observe": 2, "actions": 3, "apply": 7, "action_cost": 19}`, one dynamically priced step uses 31 units. Verifying a two-step plan uses 64, including the fresh starting view. A separate apply is outside the preview budget.
+
+Before making another call, search protects the full verification bill for the selected choices. The same first-plan and group preferences described above apply under **both** limits. For a fixed number of choices the starting cost is fixed and each extra operation adds the same amount to both budgets. Shortest routes therefore determine how many groups fit. The selection may change as better candidates arrive. In particular, reserving a long plan can stop discovery of a cheaper short route. Before any plan fits both limits, the original read budget still guides search order and can reserve readings for a route that is too expensive to verify.
+
+`stats.work` is the sum of `search_work` and `replay_work`. For a direct cross-check, multiply `output_reads`, `action_lists`, `action_executions` and `action_cost_calls` (zero if omitted) by their respective rates in `bounds.work_costs` and add them. These counts include verification. `stop="work"` indicates that the work limit stopped a required call or prevented verification of the preferred list. The result remains partial. The limit counts callback invocations only. It does not cap the work inside one call, copying, table scans, memory or elapsed time.
+
 ## How search works
 
-The planner takes a private SQLite backup and measures single actions against it. A second working copy caches one prefix. Each candidate extension runs in a transaction that always rolls back. Changing prefixes restores the frozen source and reapplies the known path. A failed write cannot affect the next candidate.
+The planner takes a private SQLite backup and measures single actions against it. A second working copy holds the current prefix. A successful branch with further choices may be committed on that private copy, saved in memory and immediately replaced by its parent. Failed operations roll back. Checkpoints use SQLite backup and are scoped to one preview. The cache retains up to 16 databases and 8 MiB of database pages in total, plus SQLite overhead. Switching to a cached state saves all the prefix operations. Otherwise the planner restores the frozen source and reapplies the path. `stats.prefix_cache_hits` counts non-root restores from checkpoints, and `prefix_executions` counts individual operations actually rerun.
+
+Checkpoints trade copying and memory for fewer calls to the app. Very wide menus can evict states before reuse. They can also finish without revisiting any state. Time these workloads with your own data. Verification always starts again from the untouched source.
 
 Guided search estimates remaining numeric and ISO date differences by composing measured changes on both sides of each comparison. Other JSON outputs use equality. Column reads and writes from SQLite, including trigger bodies, suggest action dependencies even when neither action individually affects a goal. New permissions, possible overwrites of the same priced field, and observed preservation failures influence priority. When all remaining two-step candidates fit the budget, search groups them by prefix to reduce work. These traces can include potential reads or writes that never affected a row. They guide ordering only. A choice that appears useless, harmful, redundant or noncommuting is still eligible for replay. Use `strategy="breadth"` for a deterministic breadth-first comparison. Both strategies can spend the full budget.
 
 ### Looking for cheaper routes under a read cap
 
-With both `action_costs` and `max_observations`, guided search can make one extra comparison of open routes. It keeps the ordinary order until an eligible goal fits the verification budget. If the remaining single operations and their possible replays up to `limit` all fit, it finishes measuring them first. The engine skips the comparison when the first plan already costs only the penalties forced by exact `target` values.
+With both `action_costs` and `max_observations`, guided search can make one extra comparison of open routes. It keeps the ordinary order until an eligible goal fits the verification read budget. If the remaining single operations and their possible replays up to `limit` all fit, it finishes measuring them first. The engine skips the comparison when the first plan already costs only the penalties forced by exact `target` values.
 
 The comparison considers accumulated operation fees plus those unavoidable penalties. Each fee comes from the actual parent state. An operation that previously broke a preservation condition stays in ordinary search. Among candidates that could strictly improve the first cost, smaller cumulative fees go first, then shorter paths, then guidance and deterministic action order. A promising detour may temporarily carry a large penalty. Only the final view determines that charge. The comparison leaves all untried operations available for ordinary search if budget remains.
 
-`stats.advance_quotes` counts prices obtained ahead of execution, including rule-based prices. At most the smaller of `max_observations` and the remaining `max_evaluations` at the start of the comparison can be requested in advance. These are price lookups, separate from output readings and edge attempts. A quote is reused only for the exact prefix and operation during search. Verification and apply price each step again. Dynamic prices can cost extra prefix executions and SQL calls.
+`stats.advance_quotes` counts prices obtained ahead of execution, including rule-based prices. At most the smaller of `max_observations` and the remaining `max_evaluations` at the start of the comparison can be requested in advance. `max_advance_quotes` can lower that ceiling in a preview or agent session. Zero keeps the original guided order, charging prices only when trying an operation. It may allow more choices when lookups are expensive, or miss a better path when observations are scarce. The limit counts advance checks even if cached. It does not cap prices needed for ordinary attempts or fresh replay. For app prices, search reuses a quote only for the same operation and full logical pre-operation state. Different routes can reach that state. Identical visible outputs alone are insufficient. `stats.quote_cache_hits` includes use of an advance quote when trying the operation. A check in advance may itself hit this cache. If another lookup would overspend the work budget, an already priced operation may still fit. Rule-based fees depend only on the operation. Verification and apply price each step again. Dynamic prices can cost extra prefix executions and SQL calls.
 
 The change of order keeps an affordable witness available. A new read cannot spend its replay budget, and a dominating path to the same state requires at most as many reads. It does not guarantee a lower final cost or more choices than another search order. For example, with five reads and a first one-step hit, only one more unseen outcome can be tested before replay. A cheaper action might fail while the next one would have worked.
 

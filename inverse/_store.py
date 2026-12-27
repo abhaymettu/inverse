@@ -179,3 +179,57 @@ class State:
                     "updated": sum(new[k] != old[k] for k in new.keys() & old.keys()),
                 }
         return result
+
+
+class Prefixes:
+    """Keep a bounded set of private SQL checkpoints for this preview only."""
+
+    max_entries = 16
+    max_bytes = 8 * 1024 * 1024
+
+    def __init__(self, base, root):
+        self.base = base
+        self.root = root
+        self.copies = {}
+        self.size = 0
+        self.page = base.execute("PRAGMA main.page_size").fetchone()[0]
+
+    def close(self):
+        for copy, _ in self.copies.values():
+            copy.close()
+        self.copies.clear()
+
+    def get(self, state):
+        if state == self.root:
+            return self.base
+        if state in self.copies:
+            item = self.copies.pop(state)
+            self.copies[state] = item
+            return item[0]
+        return None
+
+    def keep(self, db, parent, child):
+        # Commit only on the private working copy, and only if we can restore
+        # its parent without replaying operations. Otherwise let it roll back.
+        if not self.max_entries or child in self.copies:
+            return
+        source = self.get(parent)
+        if source is None:
+            return
+        size = self.page * db.execute("PRAGMA main.page_count").fetchone()[0]
+        if size > self.max_bytes:
+            return
+        db.commit()
+        copy = sql.connect(":memory:", isolation_level=None)
+        try:
+            db.backup(copy)
+            source.backup(db)
+        except BaseException:
+            copy.close()
+            raise
+        self.copies[child] = (copy, size)
+        self.size += size
+        while len(self.copies) > self.max_entries or self.size > self.max_bytes:
+            expired, used = self.copies.pop(next(iter(self.copies)))
+            expired.close()
+            self.size -= used

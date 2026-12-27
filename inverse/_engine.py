@@ -2,6 +2,7 @@
 
 import json
 from collections import Counter, deque
+from contextlib import closing
 from dataclasses import dataclass
 from functools import cached_property
 from heapq import heappop, heappush
@@ -22,6 +23,7 @@ from ._data import (
 )
 from ._guide import Guide
 from ._selection import select
+from ._work import Work, WorkLimit, check_advance_limit, rates
 
 
 class _ReadLimit(Exception):
@@ -172,7 +174,21 @@ def apply(db, app, plan):
 
 
 class _Search:
-    def __init__(self, base, app, spec, strategy, baseline, reads, depth, budget, limit, read_cap):
+    def __init__(
+        self,
+        base,
+        app,
+        spec,
+        strategy,
+        baseline,
+        reads,
+        depth,
+        budget,
+        limit,
+        read_cap,
+        meter,
+        advance_cap,
+    ):
         self.base, self.app = base, app
         self.spec, self.strategy = spec, strategy
         self.baseline = baseline
@@ -183,6 +199,9 @@ class _Search:
         self.root_id = sql.State(base).id
         self.views = {self.root_id: baseline}
         self.read_cap = read_cap
+        self.meter = meter
+        self.advance_cap = advance_cap
+        self.checkpoints = sql.Prefixes(base, self.root_id)
         self._cached_selection = None
         self.longest_replay = 0
         self.groups = set()
@@ -199,9 +218,12 @@ class _Search:
             "rejected": 0,
             "preservation_failures": 0,
             "prefix_executions": 0,
+            "prefix_cache_hits": 0,
         }
         if self.version == 3:
-            self.stats.update(cost_pruned=0, action_cost_calls=0, advance_quotes=0)
+            self.stats.update(
+                cost_pruned=0, action_cost_calls=0, advance_quotes=0, quote_cache_hits=0
+            )
         self.obstacles = Counter()
         self.queue = []
         self.seen = {}
@@ -210,12 +232,18 @@ class _Search:
         # An exact target fixes part of the terminal penalty. Other changes
         # (even an expensive detour) may disappear before the final state.
         self.cost_floor = None
-        if strategy == "guided" and read_cap is not None and "action_costs" in spec:
+        if (
+            strategy == "guided"
+            and read_cap is not None
+            and "action_costs" in spec
+            and advance_cap != 0
+        ):
             required = changed(baseline, baseline | spec["target"])
             fixed = pricing.penalties(required, spec["minimize"])
             self.cost_floor = sum((fixed or {}).values())
 
     def _actions(self, db):
+        self.meter.charge("actions", self._selection)
         self.stats["action_lists"] += 1
         return sql.actions(db, self.app)
 
@@ -276,7 +304,7 @@ class _Search:
         return depth < self.depth
 
     def _selection(self):
-        # A choice remains optimal as remaining reads decrease until it no
+        # A choice remains optimal as budgets decrease until it no
         # longer fits. Search never spends its reserve. A new hit (including a
         # replacement for a dominated path) invalidates the cached selection.
         if self._cached_selection is None:
@@ -284,9 +312,21 @@ class _Search:
                 None if self.read_cap is None else self.read_cap - self.stats["search_reads"]
             )
             self._cached_selection = select(
-                sorted(self.hits.values(), key=Node.rank), self.limit, remaining
+                sorted(self.hits.values(), key=Node.rank), self.limit, remaining, self.meter
             )
         return self._cached_selection
+
+    def _by_reads(self):
+        remaining = None if self.read_cap is None else self.read_cap - self.stats["search_reads"]
+        return select(sorted(self.hits.values(), key=Node.rank), self.limit, remaining)[0]
+
+    def _priority(self):
+        selected, _ = self._selection()
+        # Before the first affordable hit, preserve the read-only search
+        # order even if a long plan fits the reads but not the work budget.
+        if not selected and self.hits and self.meter.cap is not None:
+            return self._by_reads()
+        return selected
 
     def _view(self, db, state):
         # The key covers hidden state and the schema. Equal outputs, equal
@@ -299,24 +339,30 @@ class _Search:
             if remaining <= 0:
                 raise _ReadLimit
             # No ranking work while even the longest observed replays all fit.
-            if remaining <= self.longest_replay * min(self.limit, len(self.groups)):
-                selected, _ = self._selection()
-                if sum(hit.reads for hit in selected) >= remaining:
-                    raise _ReadLimit
+            if (
+                remaining <= self.longest_replay * min(self.limit, len(self.groups))
+                and sum(hit.reads for hit in self._priority()) >= remaining
+            ):
+                raise _ReadLimit
+        self.meter.charge("observe", self._selection)
         self.stats["search_reads"] += 1
         view, _ = sql.observe(db, self.app)
         self.views[state] = view
         return view
 
     def _restore(self, db, node):
-        # Reuse exactly one private parent. Every edge is rolled back, including
-        # partially written rejections. Switching parents rebuilds from the
-        # immutable snapshot. No frontier-sized pool of database copies.
         if self.current_path != node.path:
+            checkpoint = self.checkpoints.get(node.state)
+            if checkpoint is not None:
+                checkpoint.backup(db)
+                self.current_path = node.path
+                self.stats["prefix_cache_hits"] += bool(node.path)
+                return
             if self.current_path:
                 self.base.backup(db)
             with sql.transaction(db, write=True):
                 for previous in node.path:
+                    self.meter.charge("apply", self._selection)
                     self.stats["action_executions"] += 1
                     self.stats["prefix_executions"] += 1
                     sql.perform(db, self.app, previous)
@@ -324,18 +370,31 @@ class _Search:
                     raise AdapterError("Prefix replay changed state. Check adapter determinism.")
             self.current_path = node.path
 
-    def _quote(self, db, key):
-        if self.spec.get("action_costs") == "app":
-            self.stats["action_cost_calls"] += 1
-        return pricing.quote(db, self.app, self.spec, key)
+    def _quote(self, db, node, key):
+        rules = self.spec.get("action_costs")
+        if not rules:
+            return 0
+        if rules != "app":
+            # Request rules depend only on the action, even across states.
+            if key not in self.quotes:
+                self.quotes[key] = pricing.quote(db, self.app, self.spec, key)
+            return self.quotes[key]
+        # Different depth/fee labels can reach precisely the same logical
+        # state. A price belongs to that state and action, never to the view.
+        pair = node.state, key
+        if pair in self.quotes:
+            self.stats["quote_cache_hits"] += 1
+            return self.quotes[pair]
+        self.meter.charge("action_cost", self._selection)
+        self.stats["action_cost_calls"] += 1
+        self.quotes[pair] = pricing.quote(db, self.app, self.spec, key)
+        return self.quotes[pair]
 
     def _try(self, db, node, key):
         self._restore(db, node)
         self.stats["evaluations"] += 1
         with sql.transaction(db):
-            fee = self.quotes.pop((node.path, key), None)
-            if fee is None:
-                fee = self._quote(db, key)
+            fee = self._quote(db, node, key)
             spent = node.spent + fee
             # Only paid operation charges are irreversible. A subsequent
             # operation can reduce or entirely repair a terminal penalty.
@@ -343,6 +402,7 @@ class _Search:
                 self.stats["cost_pruned"] += 1
                 self.obstacles["Operation cost exceeds max_cost"] += 1
                 return None
+            self.meter.charge("apply", self._selection)
             self.stats["action_executions"] += 1
             try:
                 trace = sql.perform(db, self.app, key)
@@ -375,7 +435,10 @@ class _Search:
                 penalties is not None,
             )
             if self._accept(child, effects):
-                return child, self._actions(db)
+                choices = self._actions(db)
+                if choices and self.stats["evaluations"] < self.budget:
+                    self.checkpoints.keep(db, node.state, state)
+                return child, choices
         return None
 
     def _seek_cheaper(self, singles=0):
@@ -386,13 +449,15 @@ class _Search:
             slots = min(self.limit, len(self.groups) + singles)
             if self.read_cap - self.stats["search_reads"] >= singles + 2 * slots:
                 return False
-        chosen, _ = self._selection()
+        chosen = self._priority()
         return bool(chosen) and chosen[0].cost > self.cost_floor
 
     def _improve(self, work, pending):
         """One bounded pass over cheaper routes. Return every untried edge."""
         floor, self.cost_floor = self.cost_floor, None
         allowance = min(self.read_cap, self.budget - self.stats["evaluations"])
+        if self.advance_cap is not None:
+            allowance = min(allowance, self.advance_cap)
         opened = []
         heap = []
 
@@ -410,8 +475,7 @@ class _Search:
             charge, depth, priced, _, _, key, node, rest = heappop(heap)
             # The first witness stays affordable. _view protects its reads,
             # and a dominating replacement needs at most as many reads.
-            selected, _ = self._selection()
-            first = selected[0]
+            first = self._priority()[0]
             if charge + floor >= first.cost:
                 break
             if not self._active(node) or depth + 2 > self.read_cap - self.stats["search_reads"]:
@@ -426,8 +490,13 @@ class _Search:
                         sample = self.guide.samples.get(key)
                         if sample and sample.violated:
                             continue
-                        fee = self._quote(work, key)
-                        self.quotes[node.path, key] = fee
+                        try:
+                            fee = self._quote(work, node, key)
+                        except WorkLimit:
+                            # A quote can cost more than executing and reading
+                            # an already priced edge. Finish the paid work first.
+                            allowance = 0
+                            break
                         self.stats["advance_quotes"] += 1
                         total = node.spent + fee
                         if total + floor < first.cost:
@@ -457,16 +526,22 @@ class _Search:
             for i in failed:
                 self.obstacles[f"Initial always[{i}] failed"] += 1
             return self._result(True)
-        with sql.snapshot(self.base) as work:
+        with closing(self.checkpoints), sql.snapshot(self.base) as work:
             try:
                 return self._search(work)
             except _ReadLimit:
                 return self._result(False, "observations")
+            except WorkLimit:
+                return self._result(False, "work")
 
     def _search(self, work):
         root = Node((), (self.root_id,), self.baseline, 0, set())
         if self._accept(root, {}):
             choices = deque(self._actions(self.base))
+            # With no lookahead and no room past the initial menu, no
+            # continuation can use a checkpoint, even after a refusal.
+            if self.cost_floor is None and len(choices) >= self.budget:
+                self.checkpoints.max_entries = 0
             pending = []
             while choices:
                 if self.stats["evaluations"] == self.budget:
@@ -529,7 +604,13 @@ class _Search:
             if sum(hit.reads for hit in selected) > remaining:
                 raise RuntimeError("Replay selection exceeds the observation budget")
         if not complete:
-            exhaustive, stop = False, "observations"
+            exhaustive = False
+            if stop != "work":
+                stop = "observations" if self._by_reads() == selected else "work"
+        replay_work = self.meter.replay(selected)
+        total_work = self.meter.used + replay_work
+        if self.meter.cap is not None and total_work > self.meter.cap:
+            raise RuntimeError("Replay selection exceeds the work budget")
         for hit in selected:
             count = len(hit.path)
             with sql.snapshot(self.base) as db, sql.transaction(db):
@@ -560,6 +641,9 @@ class _Search:
                 "max_steps": self.depth,
                 "max_evaluations": self.budget,
                 "max_observations": self.read_cap,
+                "max_work": self.meter.cap,
+                "max_advance_quotes": self.advance_cap,
+                "work_costs": self.meter.costs,
                 "limit": self.limit,
                 "strategy": self.strategy,
             },
@@ -567,6 +651,9 @@ class _Search:
             "request": self.spec,
             "stats": self.stats
             | {
+                "search_work": self.meter.used,
+                "replay_work": replay_work,
+                "work": total_work,
                 "output_reads": self.stats["search_reads"] + self.stats["replay_reads"],
                 "states": len(self.seen),
                 "solutions": len({n.state for n in self.hits.values()}),
@@ -592,6 +679,9 @@ def preview(
     max_steps=3,
     max_evaluations=1000,
     max_observations=None,
+    max_work=None,
+    max_advance_quotes=None,
+    work_costs=None,
     limit=3,
     strategy="guided",
 ):
@@ -608,6 +698,8 @@ def preview(
         raise ValueError("max_observations must be a positive integer or None")
     if strategy not in ("guided", "breadth"):
         raise ValueError("strategy must be guided or breadth")
+    check_advance_limit(max_advance_quotes)
+    costs = rates(max_work, work_costs)
     with sql.snapshot(db) as base:
         baseline, reads = sql.observe(base, app)
         spec = request(baseline, target, preserve, minimize, where, always)
@@ -623,4 +715,6 @@ def preview(
             max_evaluations,
             limit,
             max_observations,
+            Work(max_work, costs, action_costs == "app"),
+            max_advance_quotes,
         ).run()
