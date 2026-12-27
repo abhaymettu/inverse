@@ -14,7 +14,7 @@ python workshop.py init store.sqlite
 python workshop.py preview store.sqlite choices.json --people 24 --budget 205
 ```
 
-The preview leaves the basket alone. Each option below changes a quantity **to** the given number of packs. The score charges three points per edit plus the absolute change in the total number of packs.
+The preview leaves the basket alone. Each option below changes a quantity **to** the given number of packs. The score charges three points per edit plus the absolute change in the total number of packs. The request groups plans by delivered price and the counts of pads, pens and ink. Only the lowest-scoring plan in each group appears here.
 
 | Option | Score | Delivered | Pads | Pens | Ink | Set in order |
 | ---: | ---: | ---: | ---: | ---: | ---: | --- |

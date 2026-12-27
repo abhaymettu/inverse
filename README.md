@@ -60,6 +60,8 @@ report = inverse.preview(
 
 ## Two other apps
 
-In [**Django Oscar**](examples/workshop/), Inverse found six ways to bring a £219 order down to £205 or less. Counting supplies before pricing cut the preview from 69 invoices to 51, including 16 for replay. A custom search needed 25. Skipping an invoice can hide a second reason a basket failed.
+In [**Django Oscar**](examples/workshop/), Inverse found six ways to bring a £219 order down to £205 or less. Each differs in delivered price or quantities of supplies.
+
+Counting supplies before pricing cut the preview from 69 invoices to 51, including 16 for replay. A custom search needed 25. Skipping an invoice can hide a second reason a basket failed.
 
 In [**MiniGrid DoorKey**](examples/doorkey/), the shortest win took seven turns. The default search budget found that win but missed three ways to finish with the key on the floor. A direct search was faster on this board.

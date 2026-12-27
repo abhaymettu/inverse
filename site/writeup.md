@@ -22,7 +22,9 @@ That distinction lets the store count packs before it runs discounts, freight an
 
 I kept a less obvious expense. Early in the search, Inverse tries individual edits to learn which ones affect the result. Even a rejected edit can teach it something. During that phase it still asks for the complete invoice. A short search can use its whole budget there and save nothing.
 
-On this order both versions made 69 observations. The one that counted packs first needed 51 invoices. Both returned the same six plans, in the same order. Both spent 16 invoices replaying the choices from the original basket. One rejected basket would also have lost free delivery. The version that skipped its invoice couldn’t tell me that.
+On this order both versions made 69 observations. The one that counted packs first needed 51 invoices. I grouped the answers by delivered price and the quantities of pads, pens and ink. Buying the ink first or changing the pads first counts as one choice if the basket ends up the same. I kept the lowest handling score in each group.
+
+Both versions returned the same six plans, in the same order. Both spent 16 invoices replaying the choices from the original basket. One rejected basket would also have lost free delivery. The version that skipped its invoice couldn’t tell me that.
 
 ## What I’d use instead for this store
 
